@@ -1,0 +1,115 @@
+export const CAP_LABELS: Record<string, string> = {
+  power: '电源开关',
+  brightness: '灯光亮度',
+  color_temp: '色温调节',
+  mode: '运行模式',
+  target_temp: '目标温度',
+  fan_speed: '风速档位',
+  open_percent: '窗帘开合度',
+  battery: '当前电量',
+  target_humidity: '目标湿度',
+}
+
+export const ENUM_LABELS: Record<string, string> = {
+  cool: '制冷',
+  heat: '制热',
+  dry: '除湿',
+  fan: '送风',
+  auto: '自动',
+  low: '低风',
+  medium: '中风',
+  high: '高风',
+  sleep: '睡眠',
+}
+
+export const RUN_STATUS_LABELS: Record<string, string> = {
+  running: '执行中',
+  completed: '已完成',
+  success: '成功',
+  partial: '部分成功',
+  skipped: '已跳过',
+  pending: '排队中',
+  accepted: '执行中',
+  failed: '失败',
+  timeout: '超时',
+  unchanged: '无变更',
+}
+
+export const ENV_LOG_STATUS_LABELS: Record<string, string> = {
+  matched: '条件命中',
+  condition_not_met: '未命中',
+  stale: '传感器离线',
+  skipped: '已跳过',
+  executed: '已执行',
+  partial: '部分执行',
+  delayed: '等待延时',
+}
+
+export const ROBOT_STATE_LABELS: Record<string, string> = {
+  standby: '待命中',
+  cleaning: '清扫中',
+  returning: '回充中',
+  charging: '充电中',
+  completed: '已完成',
+  failed: '异常停止',
+}
+
+const VALUE_UNITS: Record<string, string> = {
+  brightness: '%',
+  color_temp: 'K',
+  target_temp: '°C',
+  open_percent: '%',
+  battery: '%',
+  target_humidity: '%RH',
+  illuminance: 'lx',
+  humidity: '%RH',
+  temperature: '°C',
+}
+
+export function formatCapabilityValue(cap: string, val: boolean | number | string, unit?: string | null): string {
+  if (typeof val === 'boolean') {
+    return cap === 'occupancy' ? (val ? '有人' : '无人') : (val ? '开启' : '关闭')
+  }
+  if (typeof val === 'number') {
+    const suffix = unit ?? (Object.hasOwn(VALUE_UNITS, cap) ? VALUE_UNITS[cap] : '')
+    const space = suffix && !/^[%°]/.test(suffix) ? ' ' : ''
+    return `${val}${space}${suffix}`
+  }
+  return Object.hasOwn(ENUM_LABELS, val) ? ENUM_LABELS[val] : val
+}
+
+const METRIC_LABELS: Record<string, string> = {
+  illuminance: '光照',
+  humidity: '湿度',
+  temperature: '温度',
+  occupancy: '人体存在',
+}
+
+const OP_LABELS: Record<string, string> = {
+  lt: '<',
+  lte: '≤',
+  gt: '>',
+  gte: '≥',
+  eq: '=',
+  ne: '≠',
+}
+
+export function formatConditionReason(reason: string): string {
+  return reason
+    .replace(
+      /(?:条件未命中（)?\b(illuminance|humidity|temperature|occupancy)\s*=\s*([^，,\s]+)[，,]\s*要求\s+(lt|lte|gt|gte|eq|ne)\s+([^）。,，\s]+)(?:）。?)?/gi,
+      (match: string, metric: string, reading: string, op: string, expected: string) => {
+        const key = metric.toLowerCase()
+        const operator = op.toLowerCase()
+        if (key === 'occupancy') {
+          const actual = formatCapabilityValue(key, reading.toLowerCase() === 'true')
+          const required = formatCapabilityValue(key, (expected.toLowerCase() === 'true') === (operator === 'eq'))
+          return `${METRIC_LABELS[key]} ${actual}，需 ${required}`
+        }
+        const actual = Number(reading)
+        if (!Number.isFinite(actual)) return match
+        return `${METRIC_LABELS[key]} ${formatCapabilityValue(key, actual)}，需 ${OP_LABELS[operator]} ${expected}`
+      },
+    )
+    .replace(/\b(illuminance|humidity|temperature|occupancy)\b/g, (metric) => METRIC_LABELS[metric])
+}

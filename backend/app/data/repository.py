@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from datetime import UTC, datetime
+from typing import Any, Protocol
+
+from sqlalchemy import create_engine, delete, event, func, select
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from .models import Base, EnvSample, StateEvent, StreamHead
+
+Row = dict[str, Any]
+TABLES = {model.__tablename__: model for model in Base.__subclasses__()}
+
+
+def timestamp(at: datetime | None = None) -> str:
+    utc = datetime.now(UTC) if at is None else at.astimezone(UTC)
+    return utc.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class Repository(Protocol):
+    def get(self, table: str, key: int | str) -> Row | None: ...
+    def list(
+        self, table: str, *, newest: bool = False, limit: int | None = None, **where: Any,
+    ) -> list[Row]: ...
+    def add(self, table: str, **fields: Any) -> Row: ...
+    def update(self, table: str, key: int | str, **fields: Any) -> Row: ...
+    def delete(self, table: str, **where: Any) -> None: ...
+    def emit(self, kind: str, entity_id: str, payload: Row, ts: str) -> None: ...
+    def events_after(self, seq: int) -> list[Row]: ...
+    def latest_samples(self) -> list[Row]: ...
+    def invalidate_stream(self) -> None: ...
+
+
+class Store(Protocol):
+    def transaction(self, *, write: bool = False) -> AbstractContextManager[Repository]: ...
+
+
+class SqlRepository:
+    def __init__(self, session: Session, event_limit: int):
+        self.session = session
+        self.event_limit = event_limit
+        self.stream_changed = False
+
+    @staticmethod
+    def fields(record: Base) -> Row:
+        return {column.key: getattr(record, column.key) for column in record.__table__.columns}
+
+    def get(self, table: str, key: int | str) -> Row | None:
+        record = self.session.get(TABLES[table], key)
+        return self.fields(record) if record is not None else None
+
+    def list(
+        self, table: str, *, newest: bool = False, limit: int | None = None, **where: Any,
+    ) -> list[Row]:
+        model = TABLES[table]
+        key = next(iter(model.__table__.primary_key.columns))
+        statement = select(model).filter_by(**where).order_by(key.desc() if newest else key)
+        if limit is not None:
+            statement = statement.limit(limit)
+        return [self.fields(record) for record in self.session.scalars(statement)]
+
+    def add(self, table: str, **fields: Any) -> Row:
+        record = TABLES[table](**fields)
+        self.session.add(record)
+        self.session.flush()
+        return self.fields(record)
+
+    def update(self, table: str, key: int | str, **fields: Any) -> Row:
+        record = self.session.get_one(TABLES[table], key)
+        for name, value in fields.items():
+            setattr(record, name, value)
+        self.session.flush()
+        return self.fields(record)
+
+    def delete(self, table: str, **where: Any) -> None:
+        self.session.execute(delete(TABLES[table]).filter_by(**where))
+
+    def emit(self, kind: str, entity_id: str, payload: Row, ts: str) -> None:
+        self.stream_changed = True
+        head = self.session.get_one(StreamHead, 1)
+        head.seq += 1
+        self.add("state_event", seq=head.seq, type=kind, entity_id=entity_id, payload=payload, ts=ts)
+        cutoff = head.seq - self.event_limit
+        if cutoff > head.replay_floor:
+            self.session.execute(delete(StateEvent).where(StateEvent.seq <= cutoff))
+            head.replay_floor = cutoff
+
+    def events_after(self, seq: int) -> list[Row]:
+        statement = select(StateEvent).where(StateEvent.seq > seq).order_by(StateEvent.seq).limit(256)
+        return [self.fields(record) for record in self.session.scalars(statement)]
+
+    def latest_samples(self) -> list[Row]:
+        ids = select(func.max(EnvSample.id)).group_by(EnvSample.sensor_id)
+        statement = select(EnvSample).where(EnvSample.id.in_(ids)).order_by(EnvSample.id)
+        return [self.fields(record) for record in self.session.scalars(statement)]
+
+    def invalidate_stream(self) -> None:
+        self.stream_changed = True
+        head = self.session.get_one(StreamHead, 1)
+        self.delete("state_event")
+        head.seq += 1
+        head.replay_floor = head.seq
+
+
+class SqlStore:
+    def __init__(self, url: str, event_limit: int = 2048, notify: Callable[[], None] | None = None):
+        options = {"poolclass": StaticPool} if url in {"sqlite://", "sqlite:///:memory:"} else {}
+        self.engine = create_engine(url, **options)
+        self.sqlite = self.engine.dialect.name == "sqlite"
+        self.event_limit = event_limit
+        self.notify = notify
+        if self.sqlite:
+            event.listen(self.engine, "connect", self.configure_sqlite)
+
+    @staticmethod
+    def configure_sqlite(connection: Any, _: Any) -> None:
+        connection.isolation_level = None
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA busy_timeout = 5000")
+        cursor.execute("PRAGMA journal_mode = WAL")
+        cursor.execute("PRAGMA foreign_keys = ON")
+        cursor.close()
+
+    def initialize(self) -> None:
+        Base.metadata.create_all(self.engine)
+        with self.transaction(write=True) as repo:
+            if repo.get("stream_head", 1) is None:
+                repo.add("stream_head", id=1, seq=0, replay_floor=0)
+
+    @contextmanager
+    def transaction(self, *, write: bool = False) -> Iterator[SqlRepository]:
+        with Session(self.engine) as session, session.begin():
+            if self.sqlite:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
+            elif write:
+                # One household: serialize mutations with the stream head row.
+                session.execute(select(StreamHead).where(StreamHead.id == 1).with_for_update())
+            repository = SqlRepository(session, self.event_limit)
+            yield repository
+        if repository.stream_changed and self.notify is not None:
+            self.notify()

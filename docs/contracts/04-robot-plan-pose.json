@@ -1,0 +1,64 @@
+{
+  "contractName": "RobotPlan / Pose",
+  "version": "1.0.0",
+  "signatories": ["cjy", "tyh", "lx", "zlx"],
+  "unitsAndConventions": {
+    "worldCoordinates": "位置 x、y 用厘米，左上原点，x 向右、y 向下；与 FloorPlanSnapshot 同源。",
+    "heading": "theta 为度，朝右为 0，顺时针增加，范围 [0, 360)。",
+    "grid": "矩阵 row 向下，col 向右，均从 0 开始。元组均为 [row,col]。整数 0 为可通行，1 为障碍。",
+    "cellCenter": "x = (col + 0.5) × cellSizeCm，y = (row + 0.5) × cellSizeCm。四邻接；blockedEdges 内的相邻格对双向不可通行。",
+    "battery": "0 到 100 的百分数，默认低电量阈值为小于 20%，阈值可配置。",
+    "coverage": "已清扫且可达的去重目标格数 / 可达目标格数；没有可达目标格时拒绝规划。"
+  },
+  "schemaSummary": {
+    "planRequest": "POST /api/robots/{id}/plan 接收 floorPlanId、plan_revision、targetRoomId。targetRoomId 为 null 表示全图。",
+    "planResponse": "201 返回 taskId、robotId、floorPlanId、plan_revision、targetRoomId、grid、dockCell、coveragePath、returnPath、reachableTargetCellCount。规划只生成待启动任务。",
+    "grid": "grid 含 rows、cols、cellSizeCm、robotRadiusCm、occupancy、blockedEdges。blockedEdges 为若干 {from:[row,col],to:[row,col]}，用于标记中心均空闲但格间通道被扩张障碍切断的边。",
+    "paths": "coveragePath 为逐行往复覆盖路线，包含 A* 连接段；相邻路径点必须四邻接且连通。returnPath 为清扫终点至 dockCell 的 A* 路线。回充阈值提前命中时，从当前格重新计算回充路线。",
+    "start": "POST /api/robots/{id}/tasks 接收 {taskId,plan_revision}，校验任务与当前地图版本一致后返回 202。启动与锁图在同一事务内完成，运行、回充和充电期间拒绝地图变更。",
+    "pose": "robot_pose 的 payload 含 robotId、taskId、floorPlanId、plan_revision、stepIndex、x、y、theta、battery、state、coveredCell。stepIndex 从 0 递增；coveredCell 为该帧新增清扫目标格或 null。",
+    "states": "步进状态为 cleaning、returning、charging、completed 或 failed，默认 200 毫秒一步。每个任务以 completed 或 failed 结束并解锁。",
+    "trajectory": "GET /api/robots/{id}/trajectory?taskId={taskId} 返回 200 与 {pose,cleanedCells,trace}；trace 为 [x,y] 世界坐标序列。按 taskId 和 plan_revision 区分不同任务与户型版本。"
+  },
+  "successExample": {
+    "method": "POST",
+    "path": "/api/robots/dev-robot-01/plan",
+    "request": {"floorPlanId": 1, "plan_revision": 7, "targetRoomId": null},
+    "httpStatus": 201,
+    "response": {
+      "taskId": "task-robot-0001",
+      "robotId": "dev-robot-01",
+      "floorPlanId": 1,
+      "plan_revision": 7,
+      "targetRoomId": null,
+      "grid": {
+        "rows": 3,
+        "cols": 5,
+        "cellSizeCm": 40,
+        "robotRadiusCm": 10,
+        "occupancy": [[0, 0, 1, 0, 0], [0, 0, 0, 0, 0], [1, 0, 1, 0, 0]],
+        "blockedEdges": []
+      },
+      "dockCell": [0, 0],
+      "coveragePath": [[0, 0], [0, 1], [1, 1], [1, 2], [1, 3], [0, 3], [0, 4], [1, 4], [1, 3], [1, 2], [1, 1], [1, 0], [1, 1], [2, 1], [1, 1], [1, 2], [1, 3], [2, 3], [2, 4]],
+      "returnPath": [[2, 4], [1, 4], [1, 3], [1, 2], [1, 1], [1, 0], [0, 0]],
+      "reachableTargetCellCount": 12
+    },
+    "startExample": {
+      "method": "POST",
+      "path": "/api/robots/dev-robot-01/tasks",
+      "request": {"taskId": "task-robot-0001", "plan_revision": 7},
+      "httpStatus": 202,
+      "response": {"taskId": "task-robot-0001", "plan_revision": 7, "status": "accepted"}
+    },
+    "pose": {"robotId": "dev-robot-01", "taskId": "task-robot-0001", "floorPlanId": 1, "plan_revision": 7, "stepIndex": 0, "x": 20, "y": 20, "theta": 0, "battery": 100, "state": "cleaning", "coveredCell": [0, 0]},
+    "nextPose": {"robotId": "dev-robot-01", "taskId": "task-robot-0001", "floorPlanId": 1, "plan_revision": 7, "stepIndex": 1, "x": 60, "y": 20, "theta": 0, "battery": 99.8, "state": "cleaning", "coveredCell": [0, 1]}
+  },
+  "errorExample": {
+    "method": "POST",
+    "path": "/api/robots/dev-robot-01/tasks",
+    "request": {"taskId": "task-robot-0001", "plan_revision": 7},
+    "httpStatus": 409,
+    "response": {"error": {"code": "PLAN_REVISION_MISMATCH", "message": "户型图已更新，请重新规划后启动。", "details": {"submittedRevision": 7, "currentRevision": 8}}}
+  }
+}

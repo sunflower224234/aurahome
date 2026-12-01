@@ -1,0 +1,401 @@
+import * as THREE from 'three'
+import type { FloorPlanSnapshot, Opening, Wall } from '../../types/smarthome'
+import {
+  ARCH_SUN, box, cmToWorld, containsPoint, createFloorTextureCache, designWindows,
+  floorGeometry, roomFloorAssetKey, solid, visibleBounds,
+} from './sceneHelpers'
+import type { FloorTextureKey } from './sceneHelpers'
+import { deriveFloorRoughness } from './proceduralPbr'
+import type { ProceduralPbr } from './proceduralPbr'
+
+const EXTERIOR_HEIGHT = 1.62
+const PARTITION_HEIGHT = 1.52
+const CUT_HEIGHT = 0.42
+const CAP_DEPTH = 0.032
+const DOOR_SWING = THREE.MathUtils.degToRad(82)
+const FLOOR_PERIOD: Record<FloorTextureKey, [number, number]> = {
+  floor_oak: [2.6, 2.6],
+  floor_carpet: [1.2, 1.2],
+  floor_tile: [2.4, 2.4],
+}
+const FLOOR_FINISH: Record<FloorTextureKey, THREE.MeshPhysicalMaterialParameters> = {
+  floor_oak: {
+    color: '#e5d6bf', roughness: 0.92, bumpScale: 0.015, clearcoat: 0.22,
+    clearcoatRoughness: 0.36, envMapIntensity: 0.72,
+  },
+  floor_carpet: {
+    color: '#e9dfd0', roughness: 0.98, bumpScale: 0.009, sheen: 0.55, sheenRoughness: 0.85,
+    sheenColor: new THREE.Color('#f6ede0'), envMapIntensity: 0.35,
+  },
+  floor_tile: {
+    color: '#e7e3db', roughness: 0.90, bumpScale: 0.011, clearcoat: 0.16,
+    clearcoatRoughness: 0.38, envMapIntensity: 0.65,
+  },
+}
+
+const UP = new THREE.Vector3(0, 1, 0)
+
+export type OpeningHit = { kind: 'opening'; openingId: string }
+
+function outwardNormal(wall: Wall, plan: FloorPlanSnapshot, guest: boolean) {
+  const { start: a, end: b } = wall
+  if (a.x_cm === b.x_cm) {
+    if (a.x_cm === 0) return new THREE.Vector2(-1, 0)
+    if (a.x_cm === plan.width_cm) return new THREE.Vector2(1, 0)
+  }
+  if (a.y_cm === b.y_cm) {
+    if (a.y_cm === 0) return new THREE.Vector2(0, -1)
+    if (a.y_cm === plan.height_cm) return new THREE.Vector2(0, 1)
+  }
+  if (!guest) return null
+
+  // A shared partition can become an exposed edge in the public-room snapshot.
+  const normal = new THREE.Vector2(a.y_cm - b.y_cm, b.x_cm - a.x_cm).normalize()
+  const x = (a.x_cm + b.x_cm) / 2
+  const z = (a.y_cm + b.y_cm) / 2
+  const plus = plan.rooms.some(({ polygon }) => containsPoint(polygon, x + normal.x * 2, z + normal.y * 2))
+  const minus = plan.rooms.some(({ polygon }) => containsPoint(polygon, x - normal.x * 2, z - normal.y * 2))
+  return plus === minus ? null : normal.multiplyScalar(plus ? -1 : 1)
+}
+
+function verticalSpan(mesh: THREE.Mesh, bottom: number, top: number) {
+  mesh.visible = top - bottom > 0.001
+  mesh.position.y = (bottom + top) / 2
+  mesh.scale.y = Math.max(0.001, top - bottom)
+}
+
+type DoorMaterials = { oak: THREE.MeshPhysicalMaterial; panel: THREE.MeshPhysicalMaterial; brass: THREE.MeshPhysicalMaterial }
+
+function verticalGrain(mesh: THREE.Mesh) {
+  const uv = mesh.geometry.attributes.uv
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), 1 - uv.getX(i))
+}
+
+function buildDoor(
+  parent: THREE.Group, opening: Opening, thickness: number, fullHeight: number, swing: number,
+  { oak, panel, brass }: DoorMaterials,
+) {
+  const group = new THREE.Group()
+  group.userData = { kind: 'opening', openingId: opening.id } satisfies OpeningHit
+  group.position.x = opening.start_offset_cm / 100
+  parent.add(group)
+
+  const width = (opening.end_offset_cm - opening.start_offset_cm) / 100
+  const jamb = Math.min(0.038, width * 0.14)
+  const leafWidth = width - jamb * 2.3
+  const doorHeight = fullHeight - 0.087
+  const threshold = oak.clone()
+  box(group, threshold, width, 0.019, thickness + 0.04, width / 2, 0.0095, 0, 0.006)
+
+  const frame = new THREE.Group()
+  group.add(frame)
+  for (const x of [jamb / 2, width - jamb / 2]) {
+    verticalGrain(box(frame, oak, jamb, doorHeight, thickness + 0.016, x, doorHeight / 2, 0, 0.004))
+  }
+  box(frame, oak, width, 0.035, thickness + 0.016, width / 2, doorHeight + 0.0175, 0, 0.004)
+
+  const hinge = new THREE.Group()
+  hinge.position.x = jamb * 1.15
+  hinge.rotation.y = opening.is_open ? swing * DOOR_SWING : 0
+  frame.add(hinge)
+  verticalGrain(box(hinge, oak, leafWidth, doorHeight - 0.032, 0.044, leafWidth / 2, doorHeight / 2 + 0.003, 0, 0.008))
+  for (const side of [-1, 1]) {
+    verticalGrain(box(hinge, panel, leafWidth * 0.81, doorHeight * 0.81, 0.009, leafWidth / 2, doorHeight / 2, side * 0.024, 0.004))
+    const handleX = leafWidth * 0.86
+    const handleY = doorHeight * 0.58
+    box(hinge, brass, 0.027, 0.057, 0.012, handleX, handleY, side * 0.029, 0.005)
+    box(hinge, brass, 0.017, 0.017, 0.033, handleX, handleY, side * 0.047, 0.004)
+    box(hinge, brass, Math.min(0.077, leafWidth * 0.28), 0.016, 0.017,
+      handleX - Math.min(0.027, leafWidth * 0.1), handleY, side * 0.062, 0.007)
+  }
+  return { hinge, frame, swing, threshold }
+}
+
+function wallContactMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: { color: { value: new THREE.Color('#544235') } },
+    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    vertexShader: `
+      varying vec2 contactUV;
+      void main() {
+        contactUV = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 color;
+      varying vec2 contactUV;
+      void main() {
+        float across = 1.0 - smoothstep(0.0, 1.0, contactUV.y);
+        float ends = smoothstep(0.0, 0.075, min(contactUV.x, 1.0 - contactUV.x));
+        gl_FragColor = vec4(color, across * across * ends * 0.20);
+        #include <colorspace_fragment>
+      }
+    `,
+  })
+}
+
+function addWallContact(wall: THREE.Group, material: THREE.ShaderMaterial, x: number, width: number, thickness: number, side: number) {
+  const depth = Math.min(0.32, width * 0.58)
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), material)
+  mesh.rotation.set(-Math.PI / 2, 0, side > 0 ? Math.PI : 0)
+  mesh.position.set(x, 0.002, side * (thickness / 2 + depth / 2 + 0.006))
+  mesh.renderOrder = -3
+  mesh.raycast = () => {}
+  wall.add(mesh)
+}
+
+function addSunbeam(wall: THREE.Group, x: number, width: number, thickness: number, side: number) {
+  const nearY = 1.29
+  const nearZ = side * (thickness / 2 + 0.012)
+  const travel = ARCH_SUN.clone().negate().applyAxisAngle(UP, -wall.rotation.y)
+  travel.multiplyScalar((nearY - 0.04) / -travel.y)
+  const farX = x + travel.x
+  const farZ = nearZ + travel.z
+  const half = width * 0.455
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+    x - half, nearY, nearZ, x + half, nearY, nearZ,
+    farX - half * 1.10, 0.04, farZ, farX + half * 1.10, 0.04, farZ,
+  ], 3))
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2))
+  geometry.setIndex([0, 2, 1, 1, 2, 3])
+  const uniforms = { tint: { value: new THREE.Color('#fff3d8') }, opacity: { value: 0.065 } }
+  const material = new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 shaftUV;
+      void main() {
+        shaftUV = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 tint;
+      uniform float opacity;
+      varying vec2 shaftUV;
+      void main() {
+        float sides = smoothstep(0.0, 0.24, min(shaftUV.x, 1.0 - shaftUV.x));
+        float mullion = mix(0.36, 1.0, smoothstep(0.012, 0.061, abs(shaftUV.x - 0.5)));
+        float fade = smoothstep(0.0, 0.14, shaftUV.y) * (1.0 - smoothstep(0.26, 1.0, shaftUV.y));
+        gl_FragColor = vec4(tint, opacity * sides * mullion * fade);
+        #include <colorspace_fragment>
+      }
+    `,
+  })
+  const mesh = new THREE.Mesh(geometry, material)
+  mesh.raycast = () => {}
+  mesh.renderOrder = 1
+  wall.add(mesh)
+  return (height: number) => {
+    uniforms.opacity.value = 0.065 * THREE.MathUtils.smoothstep(height, 1.10, 1.53)
+    mesh.visible = uniforms.opacity.value > 0.0001
+  }
+}
+
+export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textures: ProceduralPbr) {
+  const group = new THREE.Group()
+  group.name = 'Architecture'
+  const bounds = visibleBounds(plan, guest)
+  const center = cmToWorld(plan, (bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2)
+  const width = (bounds.right - bounds.left) / 100
+  const depth = (bounds.bottom - bounds.top) / 100
+  const mineral = textures.plaster()
+  const plaster = new THREE.MeshPhysicalMaterial({ ...mineral, color: '#f5f1e8', roughness: 1, bumpScale: 0.004 })
+  const stone = new THREE.MeshPhysicalMaterial({ ...mineral, color: '#d7cbb9', roughness: 0.98, bumpScale: 0.008 })
+  const slate = new THREE.MeshPhysicalMaterial({ ...mineral, color: '#3e4f5b', roughness: 0.90, bumpScale: 0.003 })
+  const frame = new THREE.MeshPhysicalMaterial({ ...mineral, color: '#efede4', roughness: 0.62, bumpScale: 0.0015 })
+  const oak = new THREE.MeshPhysicalMaterial({
+    ...textures.wood(), color: '#cfa97b', roughness: 1, bumpScale: 0.004,
+    clearcoat: 0.14, clearcoatRoughness: 0.44,
+  })
+  const panel = oak.clone()
+  panel.color.set('#d9b78d')
+  const brass = new THREE.MeshPhysicalMaterial({
+    ...textures.metal(), color: '#bb945e', metalness: 0.88, roughness: 0.24, bumpScale: 0.0012, envMapIntensity: 1.25,
+  })
+  const contact = wallContactMaterial()
+  const glass = new THREE.MeshPhysicalMaterial({
+    color: '#dce9ec', transparent: true, opacity: 0.24, roughness: 0.06,
+    ior: 1.5, reflectivity: 0.92, clearcoat: 1.0, clearcoatRoughness: 0.055,
+    depthWrite: false, envMapIntensity: 1.15,
+  })
+
+  box(group, stone, width + 0.33, 0.176, depth + 0.33, center.x, -0.132, center.z, 0.045)
+  box(group, oak, width + 0.25, 0.044, depth + 0.25, center.x, -0.022, center.z, 0.016)
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(width + 10, depth + 10),
+    new THREE.ShadowMaterial({ color: '#3e3930', opacity: 0.14, depthWrite: false }))
+  shadow.rotation.x = -Math.PI / 2
+  shadow.position.set(center.x, -0.222, center.z)
+  shadow.receiveShadow = true
+  group.add(shadow)
+
+  const floorMaterials = new Map<FloorTextureKey, THREE.MeshPhysicalMaterial>()
+  const textureFor = createFloorTextureCache((key, loaded) => {
+    const material = floorMaterials.get(key)!
+    material.roughnessMap = deriveFloorRoughness(loaded, key)
+    material.needsUpdate = true
+  })
+  for (const [index, room] of plan.rooms.entries()) {
+    const key = roomFloorAssetKey(room.name, index) as FloorTextureKey
+    const geometry = floorGeometry(plan, room.polygon)
+    const uv = geometry.attributes.uv
+    const [periodX, periodZ] = FLOOR_PERIOD[key]
+    for (let vertex = 0; vertex < uv.count; vertex++) {
+      uv.setXY(vertex, uv.getX(vertex) / periodX, uv.getY(vertex) / periodZ)
+    }
+    if (!floorMaterials.has(key)) {
+      const map = textureFor(key)
+      floorMaterials.set(key, new THREE.MeshPhysicalMaterial({
+        ...FLOOR_FINISH[key], map, bumpMap: map,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+      }))
+    }
+    solid(group, geometry, floorMaterials.get(key)!, 0, 0, 0).castShadow = false
+  }
+
+  const walls: Array<(camera: THREE.Vector3, dt: number, elevation: number) => boolean> = []
+  const wallHeights = new Map<string, number>()
+  const doors = new Map<string, ReturnType<typeof buildDoor>>()
+  for (const wall of plan.walls) {
+    const wallGroup = new THREE.Group()
+    wallGroup.name = wall.id
+    wallGroup.position.copy(cmToWorld(plan, wall.start.x_cm, wall.start.y_cm))
+    const dx = wall.end.x_cm - wall.start.x_cm
+    const dz = wall.end.y_cm - wall.start.y_cm
+    const length = Math.hypot(dx, dz)
+    wallGroup.rotation.y = -Math.atan2(dz, dx)
+    group.add(wallGroup)
+
+    const normal = outwardNormal(wall, plan, guest)
+    const fullHeight = normal ? EXTERIOR_HEIGHT : PARTITION_HEIGHT
+    const thickness = Math.max(wall.thickness_cm, 14) / 100
+    const alongNormal = normal ? normal.dot(new THREE.Vector2(-dz, dx)) : 0
+    const swing = alongNormal < 0 ? -1 : 1
+    const wallDoors = plan.openings.filter(({ wallId }) => wallId === wall.id)
+    const doorSpans = wallDoors.map((opening) => ({
+      start: opening.start_offset_cm, end: opening.end_offset_cm, opening,
+    }))
+    const windows = designWindows(wall, plan, length, doorSpans).map((window) => ({ ...window, opening: null }))
+    const gaps = [...doorSpans, ...windows].sort((a, b) => a.start - b.start)
+    const resize: Array<(height: number) => void> = []
+    const base = (x: number, width: number) => {
+      for (const side of [-1, 1]) {
+        if (!normal || alongNormal * side < 0) {
+          box(wallGroup, oak, width, 0.08, 0.015, x, 0.04, side * (thickness / 2 + 0.006))
+          addWallContact(wallGroup, contact, x, width, thickness, side)
+        }
+      }
+    }
+    const wallBlock = (start: number, end: number) => {
+      const w = (end - start) / 100
+      if (w <= 0) return
+      const x = (start + end) / 200
+      const body = box(wallGroup, plaster, w, 1, thickness, x, 0, 0)
+      const cap = box(wallGroup, slate, w, CAP_DEPTH, thickness + 0.002, x, 0, 0)
+      resize.push((height) => {
+        verticalSpan(body, 0, height - CAP_DEPTH)
+        cap.position.y = height - CAP_DEPTH / 2
+      })
+      base(x, w)
+    }
+
+    let cursor = -thickness * 50
+    for (const gap of gaps) {
+      wallBlock(cursor, gap.start)
+      cursor = gap.end
+      if (gap.opening) {
+        const door = buildDoor(wallGroup, gap.opening, thickness, fullHeight, swing, { oak, panel, brass })
+        doors.set(gap.opening.id, door)
+        const lintel = box(wallGroup, plaster, (gap.end - gap.start) / 100, 1, thickness, (gap.start + gap.end) / 200, 0, 0)
+        const cap = box(wallGroup, slate, (gap.end - gap.start) / 100, CAP_DEPTH, thickness + 0.002,
+          (gap.start + gap.end) / 200, 0, 0)
+        resize.push((height) => {
+          const scale = height / fullHeight
+          door.frame.scale.y = scale
+          verticalSpan(lintel, (fullHeight - 0.052) * scale, height - CAP_DEPTH)
+          cap.position.y = height - CAP_DEPTH / 2
+        })
+        continue
+      }
+      const w = (gap.end - gap.start) / 100
+      const x = (gap.start + gap.end) / 200
+      base(x, w)
+      if (normal && (normal.x < 0 || normal.y < 0)) {
+        resize.push(addSunbeam(wallGroup, x, w, thickness, -Math.sign(alongNormal)))
+      }
+      const sillY = 0.53
+      const headerY = 1.43
+      const lower = box(wallGroup, plaster, w, 1, thickness, x, 0, 0)
+      const header = box(wallGroup, plaster, w, 1, thickness, x, 0, 0)
+      const cap = box(wallGroup, slate, w, CAP_DEPTH, thickness + 0.002, x, 0, 0)
+      const sill = box(wallGroup, oak, w + 0.026, 0.026, thickness + 0.075, x, sillY, 0, 0.006)
+      const pane = box(wallGroup, glass, w - 0.044, 1, 0.016, x, 0, 0)
+      pane.castShadow = false
+      pane.raycast = () => {}
+      const mullions = [-1, 0, 1].map((offset) =>
+        box(wallGroup, frame, 0.033, 1, 0.055, x + offset * (w / 2 - 0.017), 0, 0))
+      const transom = box(wallGroup, frame, w, 0.029, 0.058, x, 0, 0)
+      resize.push((height) => {
+        const capY = height - CAP_DEPTH
+        const activeSillY = height < 0.75 ? Math.min(0.16, capY * 0.42) : sillY
+        const windowTop = Math.min(headerY, capY)
+        verticalSpan(lower, 0, Math.min(activeSillY, capY))
+        verticalSpan(header, headerY, capY)
+        cap.position.y = height - CAP_DEPTH / 2
+        sill.position.y = activeSillY
+        sill.visible = transom.visible = windowTop - activeSillY > 0.045
+        transom.position.y = windowTop - 0.0145
+        verticalSpan(pane, activeSillY + 0.013, windowTop - 0.02)
+        for (const mullion of mullions) verticalSpan(mullion, activeSillY + 0.012, windowTop)
+      })
+    }
+    wallBlock(cursor, length + thickness * 50)
+    resize.forEach((update) => update(fullHeight))
+    wallHeights.set(wall.id, fullHeight)
+
+    if (normal) {
+      let height = fullHeight
+      walls.push((direction, dt, elevation) => {
+        const facing = (direction.x * normal.x + direction.z * normal.y)
+          / Math.max(0.001, Math.hypot(direction.x, direction.z))
+        const cut = THREE.MathUtils.smoothstep(facing, 0.025, 0.36)
+        const target = THREE.MathUtils.lerp(fullHeight, CUT_HEIGHT, Math.max(cut, elevation))
+        if (height === target) return false
+        height = Math.abs(height - target) < 0.001 ? target : THREE.MathUtils.damp(height, target, 10, dt)
+        wallHeights.set(wall.id, height)
+        resize.forEach((update) => update(height))
+        return true
+      })
+    }
+  }
+
+  const direction = new THREE.Vector3()
+  return {
+    group, center, width, depth, wallHeights,
+    updateCutaway(camera: THREE.Vector3, target: THREE.Vector3, dt: number) {
+      direction.subVectors(camera, target).normalize()
+      const vertical = Math.abs(direction.y)
+      const elevation = THREE.MathUtils.smoothstep(vertical, 0.92, 0.985)
+      let changed = false
+      for (const update of walls) changed = update(direction, dt, elevation) || changed
+      return changed
+    },
+    setHovered(openingId: string | null) {
+      for (const [id, { threshold }] of doors) threshold.color.set(id === openingId ? '#5b8b86' : '#cfa97b')
+    },
+    updateDoors(dt: number, openings: Opening[]) {
+      let changed = false
+      for (const opening of openings) {
+        const { hinge, swing } = doors.get(opening.id)!
+        const angle = opening.is_open ? DOOR_SWING * swing : 0
+        if (hinge.rotation.y === angle) continue
+        hinge.rotation.y = Math.abs(hinge.rotation.y - angle) < 0.001
+          ? angle
+          : THREE.MathUtils.damp(hinge.rotation.y, angle, 12, dt)
+        changed = true
+      }
+      return changed
+    },
+  }
+}

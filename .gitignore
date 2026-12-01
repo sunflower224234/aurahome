@@ -1,0 +1,37 @@
+# Python / Backend
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.pytest_tmp/
+backend/*.sqlite3
+backend/*.sqlite3-shm
+backend/*.sqlite3-wal
+*.db
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+*.local
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Office / OS / Editor Temp Files
+~$*.docx
+~$*.pptx
+~$*.xlsx
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Course Guidebook (kept locally, excluded from public repo)
+2026智能家居系统-课程设计指导书-学生用.docx

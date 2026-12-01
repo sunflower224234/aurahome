@@ -1,0 +1,66 @@
+{
+  "contractName": "Command / Result",
+  "version": "1.0.0",
+  "signatories": ["lx", "tyh", "cjy"],
+  "unitsAndConventions": {
+    "requestId": "由发起方生成的全局唯一不透明字符串；客户端重试沿用原值。",
+    "time": "UTC RFC 3339，样例用 Z 后缀；持续时间用毫秒。",
+    "value": "按能力元数据约束 JSON 类型和量纲；开关为布尔，目标温度为摄氏度，亮度为 0 到 100 的百分数。",
+    "source": "由服务端入口标记为 user、scene、automation 或 safety；客户端请求体不包含 source。"
+  },
+  "schemaSummary": {
+    "request": "POST /api/devices/{id}/commands；请求体含 requestId、deviceId、capability、value。deviceId 必须等于路径 id。",
+    "accepted": "HTTP 202，响应为 {requestId,status:'accepted',acceptedAt}，表示已持久化受理。",
+    "idempotency": "保存设备、能力、值及发起者的请求指纹。鉴权后先检查已受理记录；相同 requestId 与指纹始终返回原 202 受理报文，包括已终结的命令。同一授权发起者复用键提交不同内容返回 409 REQUEST_ID_CONFLICT。",
+    "result": "GET /api/commands/{requestId} 返回 200。执行中返回原受理报文；终态含 requestId、deviceId、capability、value、source、status、finishedAt、error。终态同体经 command_result 事件推送。",
+    "terminalStates": "success 表示收到成功回执，error 为 null；failed 表示明确执行失败，error 为对象；timeout 表示期限内未确认执行结果，不能据此判断设备实际状态。每条命令只写一次终态。",
+    "retries": "控制层在截止时间内只对可安全重试的设值操作退避重试；设备侧以 requestId 去重。",
+    "errors": "受理前的 HTTP 错误使用 {error:{code,message,details}}；例如 422 INVALID_CAPABILITY_VALUE 或 409 REQUEST_ID_CONFLICT。已受理的失败以终态结果返回。"
+  },
+  "successExample": {
+    "method": "POST",
+    "path": "/api/devices/dev-lamp-living-01/commands",
+    "request": {"requestId": "req-lamp-0001", "deviceId": "dev-lamp-living-01", "capability": "power", "value": true},
+    "httpStatus": 202,
+    "response": {"requestId": "req-lamp-0001", "status": "accepted", "acceptedAt": "2026-12-01T11:00:00.000Z"},
+    "terminalResult": {
+      "requestId": "req-lamp-0001",
+      "deviceId": "dev-lamp-living-01",
+      "capability": "power",
+      "value": true,
+      "source": "user",
+      "status": "success",
+      "finishedAt": "2026-12-01T11:00:00.180Z",
+      "error": null
+    }
+  },
+  "errorExample": {
+    "idempotencyConflict": {
+      "method": "POST",
+      "path": "/api/devices/dev-lamp-living-01/commands",
+      "request": {"requestId": "req-lamp-0001", "deviceId": "dev-lamp-living-01", "capability": "power", "value": false},
+      "httpStatus": 409,
+      "response": {"error": {"code": "REQUEST_ID_CONFLICT", "message": "该请求编号已用于另一条指令。", "details": {"requestId": "req-lamp-0001"}}}
+    },
+    "failedResult": {
+      "requestId": "req-lamp-0002",
+      "deviceId": "dev-lamp-living-01",
+      "capability": "power",
+      "value": false,
+      "source": "user",
+      "status": "failed",
+      "finishedAt": "2026-12-01T11:02:00.180Z",
+      "error": {"code": "DEVICE_OFFLINE", "message": "设备离线，未执行指令。", "details": {}}
+    },
+    "timeoutResult": {
+      "requestId": "req-lamp-0003",
+      "deviceId": "dev-lamp-living-01",
+      "capability": "power",
+      "value": false,
+      "source": "user",
+      "status": "timeout",
+      "finishedAt": "2026-12-01T11:03:01.000Z",
+      "error": {"code": "COMMAND_TIMEOUT", "message": "命令到期仍未收到回执，请以设备状态为准。", "details": {"timeoutMs": 1000}}
+    }
+  }
+}
