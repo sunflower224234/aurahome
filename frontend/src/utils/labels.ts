@@ -1,3 +1,11 @@
+import type { Role } from '../types/smarthome'
+
+export const ROLE_LABELS: Record<Role, string> = {
+  admin: '户主管理员',
+  member: '家庭成员',
+  guest: '访客',
+}
+
 export const CAP_LABELS: Record<string, string> = {
   power: '电源开关',
   brightness: '灯光亮度',

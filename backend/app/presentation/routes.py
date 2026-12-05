@@ -1,6 +1,6 @@
-import asyncio
 from typing import Annotated
 
+from anyio import create_task_group
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -10,11 +10,11 @@ from starlette.requests import HTTPConnection
 
 from ..strategy.contracts import (
     Command, DeviceCreate, DevicePlacement, DeviceTypeInput, EnvContext, EnvRule, FloorplanCreate,
-    FloorplanSave, FurnitureImport, FurnitureWrite, Login, ResetDemo, RobotPlan, RobotStart, SceneRule,
+    FloorplanSave, FurnitureImport, FurnitureWrite, Login, ResetDemo, RobotPlan, RobotStart, RoomCreate, SceneRule,
 )
 from ..strategy.demo import Demo
 from ..strategy.errors import DemoError
-from ..strategy.permissions import Actor
+from ..strategy.permissions import Actor, unauthorized
 
 http = APIRouter(prefix="/api")
 ws = APIRouter()
@@ -35,13 +35,16 @@ def token(connection: HTTPConnection) -> str | None:
     if auth is not None:
         scheme, _, value = auth.partition(" ")
         if scheme.lower() != "bearer" or not value:
-            raise DemoError(401, "UNAUTHORIZED", "请使用有效的 Bearer 会话。")
+            raise unauthorized()
         return value
-    return connection.cookies.get(COOKIE)
+    cookie = connection.cookies.get(COOKIE)
+    if cookie is None and connection.scope["type"] == "websocket":
+        return connection.query_params.get("token")
+    return cookie
 
 
 async def identity(connection: HTTPConnection, app: App) -> Actor:
-    return app.auth.actor(connection.headers.get("x-demo-role"), token(connection))
+    return app.auth.authenticate(token(connection))
 
 
 Current = Annotated[Actor, Depends(identity)]
@@ -53,7 +56,7 @@ async def demo_error(_: Request, error: DemoError) -> JSONResponse:
 
 async def request_error(request: Request, error: RequestValidationError) -> JSONResponse:
     fields = [{"field": list(item["loc"]), "message": item["msg"]} for item in error.errors()]
-    geometry = request.url.path.split("/")[2:3] in (["floorplans"], ["furniture"])
+    geometry = request.url.path.split("/")[2:3] in (["floorplans"], ["furniture"], ["rooms"])
     code = "INVALID_GEOMETRY" if geometry and request.method in ("POST", "PUT") else "VALIDATION_ERROR"
     return JSONResponse({"error": {"code": code, "message": "请求字段不符合接口契约。",
                                    "details": {"fields": fields}}}, status_code=422)
@@ -70,28 +73,47 @@ async def health() -> dict:
 
 
 @http.post("/auth/login")
-async def login(body: Login, response: Response, app: App) -> dict:
-    session = app.auth.login(body.role)
-    response.set_cookie(COOKIE, session["token"], httponly=True, samesite="lax")
+async def login(body: Login, request: Request, response: Response, app: App) -> dict:
+    session = app.auth.login(body.username, body.password)
+    response.set_cookie(COOKIE, session["token"], max_age=86400, httponly=True, samesite="lax",
+                        secure=request.url.scheme == "https")
     return session
+
+
+@http.get("/auth/me")
+async def me(app: App, actor: Current) -> dict:
+    return app.auth.me(actor)
 
 
 @http.post("/auth/logout", status_code=204)
 async def logout(request: Request, app: App) -> Response:
     app.auth.logout(token(request))
     response = Response(status_code=204)
-    response.delete_cookie(COOKIE)
+    response.delete_cookie(COOKIE, httponly=True, secure=request.url.scheme == "https")
     return response
+
+
+@http.get("/logs")
+async def logs(
+    app: App, actor: Current, category: str | None = None, level: str | None = None,
+    q: str | None = None, limit: Limit = 100,
+) -> list:
+    return app.audit.logs(actor, category, level, q, limit)
+
+
+@http.get("/logs/export")
+async def export_logs(app: App, actor: Current) -> dict:
+    return app.audit.export(actor)
 
 
 @http.post("/demo/reset")
 async def reset(body: ResetDemo, app: App, actor: Current) -> dict:
-    return app.reset(actor.role, body.preset)
+    return app.reset(actor, body.preset)
 
 
 @http.post("/demo/env-context")
 async def env_context(body: EnvContext, app: App, actor: Current) -> dict:
-    return app.automation.change_context(actor.role, body)
+    return app.automation.change_context(actor, body)
 
 
 @http.get("/floorplans")
@@ -101,7 +123,7 @@ async def floorplans(app: App, actor: Current) -> list:
 
 @http.post("/floorplans", status_code=201)
 async def create_floorplan(body: FloorplanCreate, app: App, actor: Current) -> dict:
-    return app.floorplans.create(actor.role, body)
+    return app.floorplans.create(actor, body)
 
 
 @http.get("/floorplans/{plan_id}")
@@ -111,12 +133,17 @@ async def floorplan(plan_id: int, app: App, actor: Current) -> dict:
 
 @http.put("/floorplans/{plan_id}")
 async def save_floorplan(plan_id: int, body: FloorplanSave, app: App, actor: Current) -> dict:
-    return app.floorplans.save(actor.role, plan_id, body)
+    return app.floorplans.save(actor, plan_id, body)
 
 
 @http.get("/rooms")
 async def rooms(app: App, actor: Current, floorPlanId: PositiveFilter = None) -> list:
     return app.floorplans.rooms(actor.role, floorPlanId)
+
+
+@http.post("/rooms", status_code=201)
+async def create_room(body: RoomCreate, app: App, actor: Current) -> dict:
+    return app.floorplans.create_room(actor, body)
 
 
 @http.get("/furniture-types")
@@ -126,12 +153,12 @@ async def types(app: App, actor: Current) -> list:
 
 @http.post("/furniture-types", status_code=201)
 async def create_type(body: DeviceTypeInput, app: App, actor: Current) -> dict:
-    return app.devices.write_type(actor.role, body, update=False)
+    return app.devices.write_type(actor, body, update=False)
 
 
 @http.put("/furniture-types/{type_code}")
 async def update_type(type_code: str, body: DeviceTypeInput, app: App, actor: Current) -> dict:
-    return app.devices.write_type(actor.role, body, update=True, path_code=type_code)
+    return app.devices.write_type(actor, body, update=True, path_code=type_code)
 
 
 @http.get("/furniture")
@@ -144,17 +171,17 @@ async def furniture(
 
 @http.post("/furniture", status_code=201)
 async def place_furniture(body: FurnitureWrite, app: App, actor: Current) -> dict:
-    return app.floorplans.write_furniture(actor.role, body, None)
+    return app.floorplans.write_furniture(actor, body, None)
 
 
 @http.get("/furniture/export")
 async def export_furniture(floorPlanId: Annotated[int, Query(gt=0)], app: App, actor: Current) -> dict:
-    return app.floorplans.export_furniture(actor.role, floorPlanId)
+    return app.floorplans.export_furniture(actor, floorPlanId)
 
 
 @http.post("/furniture/import", status_code=201)
 async def import_furniture(body: FurnitureImport, app: App, actor: Current) -> dict:
-    return app.floorplans.import_furniture(actor.role, body)
+    return app.floorplans.import_furniture(actor, body)
 
 
 @http.get("/furniture/{item_id}")
@@ -164,14 +191,14 @@ async def furniture_item(item_id: int, app: App, actor: Current) -> dict:
 
 @http.put("/furniture/{item_id}")
 async def update_furniture(item_id: int, body: FurnitureWrite, app: App, actor: Current) -> dict:
-    return app.floorplans.write_furniture(actor.role, body, item_id)
+    return app.floorplans.write_furniture(actor, body, item_id)
 
 
 @http.delete("/furniture/{item_id}")
 async def delete_furniture(
     item_id: int, plan_revision: Annotated[int, Query(gt=0)], app: App, actor: Current,
 ) -> dict:
-    return app.floorplans.write_furniture(actor.role, None, item_id, plan_revision)
+    return app.floorplans.write_furniture(actor, None, item_id, plan_revision)
 
 
 @http.get("/devices")
@@ -184,7 +211,7 @@ async def devices(
 
 @http.post("/devices", status_code=201)
 async def create_device(body: DeviceCreate, app: App, actor: Current) -> dict:
-    return app.devices.create(actor.role, body)
+    return app.devices.create(actor, body)
 
 
 @http.get("/devices/{device_id}")
@@ -199,7 +226,7 @@ async def update_device(device_id: str, body: DevicePlacement, app: App, actor: 
 
 @http.delete("/devices/{device_id}", status_code=204)
 async def delete_device(device_id: str, app: App, actor: Current) -> None:
-    app.devices.delete(actor.role, device_id)
+    app.devices.delete(actor, device_id)
 
 
 @http.get("/devices/{device_id}/state-logs")
@@ -217,7 +244,7 @@ async def command(device_id: str, body: Command, app: App, actor: Current) -> di
 
 @http.delete("/devices/{device_id}/manual-override")
 async def release_override(device_id: str, app: App, actor: Current) -> dict:
-    return app.release_override(actor.role, device_id)
+    return app.release_override(actor, device_id)
 
 
 @http.get("/commands/{request_id}")
@@ -234,33 +261,28 @@ async def state_snapshot(app: App, actor: Current) -> dict:
 async def state_updates(websocket: WebSocket, app: App, afterSeq: int) -> None:
     await websocket.accept()
     try:
-        actor = await identity(websocket, app)
+        session = token(websocket)
+        app.auth.authenticate(session)
     except DemoError as error:
         await websocket.close(code=4401, reason=error.body["code"])
         return
 
     async def send() -> None:
         try:
-            async for item in app.subscribe_state(actor, afterSeq):
+            async for item in app.subscribe_state(session, afterSeq):
                 await websocket.send_json(item)
         except DemoError as error:
-            await websocket.close(code=4409, reason=error.body["code"])
+            await websocket.close(code=4401 if error.status == 401 else 4409, reason=error.body["code"])
         except WebSocketDisconnect:
             return
+        finally:
+            group.cancel_scope.cancel()
 
-    async def wait_for_disconnect() -> None:
+    async with create_task_group() as group:
+        group.start_soon(send)
         while (await websocket.receive())["type"] != "websocket.disconnect":
             pass
-
-    tasks = (asyncio.create_task(send()), asyncio.create_task(wait_for_disconnect()))
-    try:
-        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            task.result()
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        group.cancel_scope.cancel()
 
 
 @http.get("/scenes")
@@ -270,7 +292,7 @@ async def scenes(app: App, actor: Current) -> list:
 
 @http.post("/scenes", status_code=201)
 async def create_scene(body: SceneRule, app: App, actor: Current) -> dict:
-    return app.automation.write_rule(actor.role, "manual", body)
+    return app.automation.write_rule(actor, "manual", body)
 
 
 @http.get("/scenes/{scene_id}")
@@ -280,17 +302,17 @@ async def scene(scene_id: int, app: App, actor: Current) -> dict:
 
 @http.put("/scenes/{scene_id}")
 async def update_scene(scene_id: int, body: SceneRule, app: App, actor: Current) -> dict:
-    return app.automation.write_rule(actor.role, "manual", body, scene_id)
+    return app.automation.write_rule(actor, "manual", body, scene_id)
 
 
 @http.delete("/scenes/{scene_id}", status_code=204)
 async def delete_scene(scene_id: int, app: App, actor: Current) -> None:
-    app.automation.delete_rule(actor.role, "manual", scene_id)
+    app.automation.delete_rule(actor, "manual", scene_id)
 
 
 @http.post("/scenes/{scene_id}/runs", status_code=202)
 async def new_run(scene_id: int, app: App, actor: Current) -> dict:
-    return app.automation.run_scene(actor.role, scene_id)
+    return app.automation.run_scene(actor, scene_id)
 
 
 @http.get("/scene-runs")
@@ -315,7 +337,7 @@ async def env_rules(app: App, actor: Current) -> list:
 
 @http.post("/env/rules", status_code=201)
 async def create_env_rule(body: EnvRule, app: App, actor: Current) -> dict:
-    return app.automation.write_rule(actor.role, "environment", body)
+    return app.automation.write_rule(actor, "environment", body)
 
 
 @http.get("/env/rules/{rule_id}")
@@ -325,12 +347,12 @@ async def env_rule(rule_id: int, app: App, actor: Current) -> dict:
 
 @http.put("/env/rules/{rule_id}")
 async def update_env_rule(rule_id: int, body: EnvRule, app: App, actor: Current) -> dict:
-    return app.automation.write_rule(actor.role, "environment", body, rule_id)
+    return app.automation.write_rule(actor, "environment", body, rule_id)
 
 
 @http.delete("/env/rules/{rule_id}", status_code=204)
 async def delete_env_rule(rule_id: int, app: App, actor: Current) -> None:
-    app.automation.delete_rule(actor.role, "environment", rule_id)
+    app.automation.delete_rule(actor, "environment", rule_id)
 
 
 @http.get("/env/logs")
@@ -340,22 +362,22 @@ async def env_logs(app: App, actor: Current, ruleId: PositiveFilter = None, limi
 
 @http.post("/robots/{robot_id}/plan", status_code=201)
 async def plan_task(robot_id: str, body: RobotPlan, app: App, actor: Current) -> dict:
-    return app.robots.plan(actor.role, robot_id, body)
+    return app.robots.plan(actor, robot_id, body)
 
 
 @http.post("/robots/{robot_id}/tasks", status_code=202)
 async def start_task(robot_id: str, body: RobotStart, app: App, actor: Current) -> dict:
-    return app.robots.start(actor.role, robot_id, body)
+    return app.robots.start(actor, robot_id, body)
 
 
 @http.post("/robots/{robot_id}/stop")
 async def stop_task(robot_id: str, app: App, actor: Current) -> dict:
-    return app.robots.stop(actor.role, robot_id)
+    return app.robots.stop(actor, robot_id)
 
 
 @http.post("/robots/{robot_id}/return", status_code=202)
 async def return_task(robot_id: str, app: App, actor: Current) -> dict:
-    return app.robots.recall(actor.role, robot_id)
+    return app.robots.recall(actor, robot_id)
 
 
 @http.get("/robots/{robot_id}/trajectory")

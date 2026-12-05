@@ -1,6 +1,43 @@
 -- Smart Home Demo. Run against the selected MySQL 8 database (InnoDB, utf8mb4).
 -- DATETIME(3) columns store UTC values.
 
+CREATE TABLE IF NOT EXISTS user_account (
+	username VARCHAR(64) COLLATE utf8mb4_0900_bin NOT NULL,
+	display_name VARCHAR(120) NOT NULL,
+	`role` VARCHAR(16) NOT NULL,
+	password_hash VARCHAR(256) NOT NULL,
+	is_active BOOL NOT NULL,
+	created_at DATETIME(3) NOT NULL,
+	PRIMARY KEY (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS user_session (
+	token_hash VARCHAR(64) NOT NULL,
+	username VARCHAR(64) COLLATE utf8mb4_0900_bin NOT NULL,
+	`role` VARCHAR(16) NOT NULL,
+	created_at DATETIME(3) NOT NULL,
+	expires_at DATETIME(3) NOT NULL,
+	revoked BOOL NOT NULL DEFAULT 0,
+	PRIMARY KEY (token_hash),
+	FOREIGN KEY(username) REFERENCES user_account (username) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS system_log (
+	id INTEGER NOT NULL AUTO_INCREMENT,
+	created_at DATETIME(3) NOT NULL,
+	category VARCHAR(24) NOT NULL,
+	level VARCHAR(12) NOT NULL,
+	actor VARCHAR(96) NOT NULL,
+	`role` VARCHAR(16) NOT NULL,
+	action VARCHAR(64) NOT NULL,
+	target VARCHAR(120) NOT NULL,
+	detail VARCHAR(512) NOT NULL,
+	status VARCHAR(16) NOT NULL,
+	PRIMARY KEY (id),
+	KEY ix_system_log_created_at (created_at),
+	KEY ix_system_log_category (category)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS demo_context (
 	id INTEGER NOT NULL,
 	preset VARCHAR(8) NOT NULL,
@@ -15,6 +52,7 @@ CREATE TABLE IF NOT EXISTS device_type (
 	display_name VARCHAR(120) NOT NULL,
 	category VARCHAR(64) NOT NULL,
 	icon_url VARCHAR(512),
+	model_url VARCHAR(512),
 	default_w_cm DOUBLE NOT NULL,
 	default_h_cm DOUBLE NOT NULL,
 	PRIMARY KEY (type_code)

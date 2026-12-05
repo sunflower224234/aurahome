@@ -1,14 +1,20 @@
 from __future__ import annotations
 
-from itertools import combinations
+from collections import defaultdict
+from collections.abc import Iterator
+from itertools import combinations, count
 
 from shapely.affinity import rotate
-from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry import GeometryCollection, LineString, MultiLineString, Point, Polygon, box
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
 from ..control.errors import DemoError
 from ..data.repository import Repository, Row, Store
-from .contracts import FloorplanCreate, FloorplanSave, Furniture, FurnitureImport, FurnitureWrite
+from .audit import record_log
+from .contracts import FloorplanCreate, FloorplanSave, Furniture, FurnitureImport, FurnitureWrite, RoomCreate
 from .errors import denied, require
+from .permissions import Actor
 
 ACTIVE = ("cleaning", "returning", "charging")
 
@@ -56,6 +62,63 @@ def room_payload(room: Row) -> Row:
     return {"id": room["id"], "name": room["name"], "polygon": room["polygon_json"]}
 
 
+def wall_parts(geometry: BaseGeometry) -> Iterator[LineString]:
+    if isinstance(geometry, LineString):
+        if geometry.length > 1e-6:
+            yield geometry
+    elif isinstance(geometry, (MultiLineString, GeometryCollection)):
+        for part in geometry.geoms:
+            yield from wall_parts(part)
+
+
+def clip_public_walls(data: Row, public_area: BaseGeometry) -> None:
+    openings_by_wall: defaultdict[str, list[Row]] = defaultdict(list)
+    for opening in data["openings"]:
+        openings_by_wall[opening["wallId"]].append(opening)
+
+    occupied_ids = {wall["id"] for wall in data["walls"]}
+    extra_ids = (f"guest-wall-{index}" for index in count(1))
+    walls: list[Row] = []
+    openings: list[Row] = []
+    for wall in data["walls"]:
+        line = LineString([xy(wall["start"]), xy(wall["end"])])
+        segments = []
+        for part in wall_parts(line.intersection(public_area)):
+            first, last = part.coords[0], part.coords[-1]
+            start = line.project(Point(first))
+            end = line.project(Point(last))
+            if start > end:
+                start, end, first, last = end, start, last, first
+            segments.append((start, end, first, last))
+
+        for index, (start, end, (x1, y1), (x2, y2)) in enumerate(sorted(segments)):
+            wall_id = wall["id"] if index == 0 else next(name for name in extra_ids if name not in occupied_ids)
+            segment = {**wall, "id": wall_id, "start": {"x_cm": x1, "y_cm": y1}, "end": {"x_cm": x2, "y_cm": y2}}
+            offset = 0.0
+            # Join straight wall runs across room seams, keeping both sets of openings.
+            for previous in walls:
+                if previous["end"] != segment["start"] or previous["thickness_cm"] != segment["thickness_cm"]:
+                    continue
+                joined = LineString([xy(previous["start"]), xy(segment["end"])])
+                joint = Point(xy(segment["start"]))
+                if joined.covers(joint):
+                    wall_id = previous["id"]
+                    offset = joined.project(joint)
+                    previous["end"] = segment["end"]
+                    break
+            else:
+                walls.append(segment)
+
+            for opening in openings_by_wall[wall["id"]]:
+                first, last = opening["start_offset_cm"], opening["end_offset_cm"]
+                if start - 1e-8 <= first and last <= end + 1e-8:
+                    openings.append({**opening, "wallId": wall_id,
+                                     "start_offset_cm": offset + max(0, first - start),
+                                     "end_offset_cm": offset + min(end - start, last - start)})
+
+    data.update(walls=walls, openings=openings)
+
+
 def snapshot(repo: Repository, plan: Row, *, public_only: bool = False) -> Row:
     rooms = repo.list("room", floor_plan_id=plan["id"])
     if public_only:
@@ -70,14 +133,9 @@ def snapshot(repo: Repository, plan: Row, *, public_only: bool = False) -> Row:
     data.update(geometry, rooms=[room_payload(room) for room in rooms],
                 furniture=sorted(furniture, key=lambda item: item["id"]), dock=plan["dock_pose_json"])
     if public_only:
-        polygons = [room_polygon(room) for room in data["rooms"]]
-        data["walls"] = [
-            wall for wall in data["walls"]
-            if any(poly.covers(LineString([xy(wall["start"]), xy(wall["end"])])) for poly in polygons)
-        ]
-        wall_ids = {wall["id"] for wall in data["walls"]}
-        data["openings"] = [opening for opening in data["openings"] if opening["wallId"] in wall_ids]
-        if data["dock"] and not any(poly.covers(Point(xy(data["dock"]))) for poly in polygons):
+        public_union = unary_union([room_polygon(room) for room in data["rooms"]])
+        clip_public_walls(data, public_union)
+        if data["dock"] and not public_union.covers(Point(xy(data["dock"]))):
             data["dock"] = None
     return data
 
@@ -87,6 +145,19 @@ def unique(rows: list[Row], name: str) -> dict:
     if len(result) != len(rows):
         invalid(f"{name}编号重复。")
     return result
+
+
+def validate_room(room: Row, bounds: Polygon) -> Polygon:
+    polygon = room_polygon(room)
+    points = [xy(point) for point in room["polygon"]]
+    if len(set(points)) != len(points) or not polygon.is_valid or not polygon.area or not bounds.covers(polygon):
+        invalid("房间多边形无效或越出图幅。", roomId=room["id"])
+    return polygon
+
+
+def check_room_overlap(first_id: int, first: Polygon, second_id: int, second: Polygon) -> None:
+    if first.intersection(second).area > 1e-8:
+        invalid("房间内部重叠。", roomIds=[first_id, second_id])
 
 
 def validate_geometry(repo: Repository, data: Row) -> None:
@@ -113,16 +184,9 @@ def validate_geometry(repo: Repository, data: Row) -> None:
         values.sort()
         if any(first[1] > second[0] for first, second in zip(values, values[1:])):
             invalid("同墙门洞区间重叠。", wallId=key)
-    polygons = {}
-    for room_id, room in rooms.items():
-        polygon = room_polygon(room)
-        points = [xy(point) for point in room["polygon"]]
-        if len(set(points)) != len(points) or not polygon.is_valid or not polygon.area or not bounds.covers(polygon):
-            invalid("房间多边形无效或越出图幅。", roomId=room_id)
-        polygons[room_id] = polygon
+    polygons = {room_id: validate_room(room, bounds) for room_id, room in rooms.items()}
     for (first_id, first), (second_id, second) in combinations(polygons.items(), 2):
-        if first.intersection(second).area > 1e-8:
-            invalid("房间内部重叠。", roomIds=[first_id, second_id])
+        check_room_overlap(first_id, first, second_id, second)
     types = {item["type_code"] for item in repo.list("device_type")}
     for item in data["furniture"]:
         if item["type_code"] not in types or item["roomId"] not in rooms:
@@ -203,14 +267,38 @@ class FloorplanService:
                 for room in repo.list("room", **filters) if role != "guest" or room["is_public"]
             ]
 
-    def create(self, role: str, body: FloorplanCreate) -> Row:
-        if role != "admin":
+    def create_room(self, actor: Actor, body: RoomCreate) -> Row:
+        if actor.role != "admin":
+            denied()
+        with self.store.transaction(write=True) as repo:
+            plan_id = body.floorPlanId
+            plan = require(repo, "floor_plan", plan_id)
+            check_lock(repo, plan_id)
+            check_revision(plan, body.plan_revision)
+            polygon = [point.model_dump() for point in body.polygon]
+            bounds = box(0, 0, plan["width_cm"], plan["height_cm"])
+            shape = validate_room({"id": -1, "polygon": polygon}, bounds)
+            for existing in repo.list("room", floor_plan_id=plan_id):
+                check_room_overlap(-1, shape, existing["id"], room_polygon(room_payload(existing)))
+            room = repo.add("room", floor_plan_id=plan_id, name=body.name,
+                            polygon_json=polygon, is_public=body.is_public)
+            revision = body.plan_revision + 1
+            repo.update("floor_plan", plan_id, plan_revision=revision)
+            record_log(repo, category="floorplan", action="room_create", target=str(room["id"]),
+                       detail=f"在户型 {plan_id} 中新建房间「{body.name}」。", actor=actor.identity, role=actor.role)
+            return {**room_payload(room), "floorPlanId": plan_id, "plan_revision": revision,
+                    "is_public": room["is_public"]}
+
+    def create(self, actor: Actor, body: FloorplanCreate) -> Row:
+        if actor.role != "admin":
             denied()
         data = body.model_dump()
         with self.store.transaction(write=True) as repo:
             validate_geometry(repo, data)
             plan = repo.add("floor_plan", plan_revision=1, **self.plan_fields(data))
             persist_geometry(repo, plan["id"], {"rooms": [], "furniture": []}, data)
+            record_log(repo, category="floorplan", action="floorplan_create", target=str(plan["id"]),
+                       detail=f"新建户型「{body.name}」。", actor=actor.identity, role=actor.role)
             return snapshot(repo, plan)
 
     @staticmethod
@@ -221,14 +309,18 @@ class FloorplanService:
             "dock_pose_json": data["dock"],
         }
 
-    def save(self, role: str, plan_id: int, body: FloorplanSave) -> Row:
-        if role != "admin":
+    def save(self, actor: Actor, plan_id: int, body: FloorplanSave) -> Row:
+        if actor.role != "admin":
             denied()
         if body.id != plan_id:
             invalid("请求体户型 ID 与路径不一致。", floorPlanId=plan_id)
         with self.store.transaction(write=True) as repo:
             plan = require(repo, "floor_plan", plan_id)
-            return self.commit(repo, plan, body.plan_revision, body.model_dump())
+            saved = self.commit(repo, plan, body.plan_revision, body.model_dump())
+            record_log(repo, category="floorplan", action="floorplan_save", target=str(plan_id),
+                       detail=f"保存户型「{body.name}」的第 {saved['plan_revision']} 版。",
+                       actor=actor.identity, role=actor.role)
+            return saved
 
     def commit(self, repo: Repository, plan: Row, revision: int, data: Row) -> Row:
         check_lock(repo, plan["id"])
@@ -267,9 +359,9 @@ class FloorplanService:
             return furniture_payload(item, devices[0]["device_id"] if devices else None)
 
     def write_furniture(
-        self, role: str, body: FurnitureWrite | None, item_id: int | None, revision: int | None = None,
+        self, actor: Actor, body: FurnitureWrite | None, item_id: int | None, revision: int | None = None,
     ) -> Row:
-        if role != "admin":
+        if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
             old = require(repo, "furniture_instance", item_id) if item_id is not None else None
@@ -287,13 +379,18 @@ class FloorplanService:
             previous_ids = {item["id"] for item in data["furniture"]}
             saved = self.commit(repo, plan, revision, {**data, "furniture": changed})
             if body is None:
+                record_log(repo, category="floorplan", action="furniture_delete", target=str(item_id),
+                           detail=f"删除家具「{old['name']}」。", actor=actor.identity, role=actor.role)
                 return {"id": item_id, "plan_revision": saved["plan_revision"]}
             item = next(item for item in saved["furniture"]
                         if item["id"] == item_id or item["id"] not in previous_ids)
+            action, verb = ("furniture_place", "放置") if item_id is None else ("furniture_update", "更新")
+            record_log(repo, category="floorplan", action=action, target=str(item["id"]),
+                       detail=f"{verb}家具「{item['name']}」。", actor=actor.identity, role=actor.role)
             return {**item, "plan_revision": saved["plan_revision"]}
 
-    def import_furniture(self, role: str, body: FurnitureImport) -> Row:
-        if role != "admin":
+    def import_furniture(self, actor: Actor, body: FurnitureImport) -> Row:
+        if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
             plan = require(repo, "floor_plan", body.floorPlanId)
@@ -302,14 +399,18 @@ class FloorplanService:
                      for index, item in enumerate(body.furniture, 1)]
             saved = self.commit(repo, plan, body.plan_revision,
                                 {**current, "furniture": [*current["furniture"], *items]})
+            record_log(repo, category="floorplan", action="furniture_import", target=str(plan["id"]),
+                       detail=f"向户型「{plan['name']}」导入 {len(items)} 件家具。", actor=actor.identity, role=actor.role)
             return {"floorPlanId": plan["id"], "plan_revision": saved["plan_revision"],
                     "furniture": saved["furniture"]}
 
-    def export_furniture(self, role: str, plan_id: int) -> Row:
-        if role != "admin":
+    def export_furniture(self, actor: Actor, plan_id: int) -> Row:
+        if actor.role != "admin":
             denied()
-        plan = self.get(role, plan_id)
-        return {"floorPlanId": plan_id, "plan_revision": plan["plan_revision"], "furniture": [
-            {key: value for key, value in item.items() if key in Furniture.model_fields}
-            for item in plan["furniture"]
-        ]}
+        with self.store.transaction(write=True) as repo:
+            plan = snapshot(repo, require(repo, "floor_plan", plan_id))
+            items = [{key: value for key, value in item.items() if key in Furniture.model_fields}
+                     for item in plan["furniture"]]
+            record_log(repo, category="floorplan", action="furniture_export", target=str(plan_id),
+                       detail=f"从户型「{plan['name']}」导出 {len(items)} 件家具。", actor=actor.identity, role=actor.role)
+            return {"floorPlanId": plan_id, "plan_revision": plan["plan_revision"], "furniture": items}

@@ -7,10 +7,11 @@ from ..control.commands import CommandControl, find_command, validate_command
 from ..control.errors import DemoError
 from ..control.telemetry import TelemetryControl, env_payload
 from ..data.repository import Repository, Row, Store, timestamp
+from .audit import record_log
 from .comfort import comfort
 from .contracts import EnvContext, EnvRule, SceneRule
 from .errors import denied, require
-from .permissions import device_room
+from .permissions import Actor, device_room
 
 OPERATORS = {"lt": lt, "lte": le, "gt": gt, "gte": ge, "eq": eq, "ne": ne}
 SOURCES = {"safety": 4, "user": 3, "scene": 2, "automation": 1}
@@ -97,8 +98,8 @@ class AutomationService:
         with self.store.transaction() as repo:
             return rule_payload(self.get_rule(repo, trigger, rule_id))
 
-    def write_rule(self, role: str, trigger: str, body: EnvRule | SceneRule, rule_id: int | None = None) -> Row:
-        if role != "admin":
+    def write_rule(self, actor: Actor, trigger: str, body: EnvRule | SceneRule, rule_id: int | None = None) -> Row:
+        if actor.role != "admin":
             denied()
         data = body.model_dump(exclude={"id", "revision", "trigger_type"})
         with self.store.transaction(write=True) as repo:
@@ -127,9 +128,17 @@ class AutomationService:
                     self.validate_comfort(repo, device, action)
             fields = {**data, "room_id": room_id, "source": source, "trigger_type": trigger,
                       "revision": prior["revision"] + 1 if prior else 1}
-            if prior:
-                return rule_payload(repo.update("scene_rule", rule_id, **fields))
-            return rule_payload(repo.add("scene_rule", **fields))
+            rule = repo.update("scene_rule", rule_id, **fields) if prior else repo.add("scene_rule", **fields)
+            self.log_rule(repo, actor, rule, "write", "更新" if prior else "新建")
+            return rule_payload(rule)
+
+    @staticmethod
+    def log_rule(repo: Repository, actor: Actor, rule: Row, operation: str, verb: str) -> None:
+        category, prefix, label = ("scene", "scene", "场景") if rule["trigger_type"] == "manual" else (
+            "automation", "env_rule", "环境规则"
+        )
+        record_log(repo, category=category, action=f"{prefix}_{operation}", target=str(rule["id"]),
+                   detail=f"{verb}{label}「{rule['name']}」。", actor=actor.identity, role=actor.role)
 
     @staticmethod
     def validate_comfort(repo: Repository, device: Row, action: Row) -> None:
@@ -141,15 +150,16 @@ class AutomationService:
         if not specs or not specs[0]["writable"] or specs[0]["data_type"] not in ("integer", "number"):
             raise DemoError(422, "INVALID_ACTION", "动态温控需要可写的数值型目标温度能力。")
 
-    def delete_rule(self, role: str, trigger: str, rule_id: int) -> None:
-        if role != "admin":
+    def delete_rule(self, actor: Actor, trigger: str, rule_id: int) -> None:
+        if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
-            self.get_rule(repo, trigger, rule_id)
+            rule = self.get_rule(repo, trigger, rule_id)
             repo.delete("scene_rule", id=rule_id)
+            self.log_rule(repo, actor, rule, "delete", "删除")
 
-    def run_scene(self, role: str, scene_id: int) -> Row:
-        if role == "guest":
+    def run_scene(self, actor: Actor, scene_id: int) -> Row:
+        if actor.role == "guest":
             denied()
         with self.store.transaction(write=True) as repo:
             rule = self.get_rule(repo, "manual", scene_id)
@@ -168,6 +178,9 @@ class AutomationService:
                            started_at=timestamp(now), status="running" if decision == "matched" else "skipped",
                            inputs={"season": context["season"], "outdoor_temp": context["outdoor_temp"], **readings},
                            progress=progress)
+            record_log(repo, category="scene", action="scene_run", target=str(scene_id),
+                       detail=f"触发场景「{rule['name']}」（{run['run_id']}）。{reason}",
+                       actor=actor.identity, role=actor.role, status=run["status"])
             return run_payload(run)
 
     def runs(self, role: str, run_id: str | None = None) -> Row | list[Row]:
@@ -236,9 +249,13 @@ class AutomationService:
 
     def submit(self, repo: Repository, rule: Row, device: Row, capability: str, value: object) -> str:
         request_id = f"{rule['source']}-{uuid4().hex}"
-        self.control.accept(repo, f"rule:{rule['id']}:{rule['revision']}", rule["source"], device, {
+        actor = f"rule:{rule['id']}:{rule['revision']}"
+        self.control.accept(repo, actor, rule["source"], device, {
             "requestId": request_id, "deviceId": device["device_id"], "capability": capability, "value": value,
         })
+        record_log(repo, category="device", action="device_command", target=device["device_id"],
+                   detail=f"规则「{rule['name']}」提交 {capability} 指令（{request_id}）。",
+                   actor=actor, status="accepted")
         return request_id
 
     def due_scenes(self) -> None:
@@ -392,8 +409,8 @@ class AutomationService:
             self.telemetry.sample(repo, sensors, sensors)
             self.evaluate_environment(repo)
 
-    def change_context(self, role: str, body: EnvContext) -> Row:
-        if role != "admin":
+    def change_context(self, actor: Actor, body: EnvContext) -> Row:
+        if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
             context = repo.get("demo_context", 1)
@@ -411,7 +428,11 @@ class AutomationService:
                 self.telemetry.sample(repo, sensors, [sensor_id])
             context = repo.update("demo_context", 1, **changes)
             self.evaluate_environment(repo)
-            return self.environment_payload(repo, context, role)
+            target = body.sensor.sensorId if body.sensor is not None else "demo_context"
+            detail = "更新传感器与环境设定。" if body.sensor is not None else "更新季节或室外温度设定。"
+            record_log(repo, category="automation", action="env_context_update", target=target, detail=detail,
+                       actor=actor.identity, role=actor.role)
+            return self.environment_payload(repo, context, actor.role)
 
     @staticmethod
     def environment_payload(repo: Repository, context: Row, role: str, room_id: int | None = None) -> Row:

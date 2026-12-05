@@ -1,4 +1,5 @@
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
@@ -7,11 +8,12 @@ Key = Annotated[str, Field(min_length=1, max_length=64)]
 DeviceId = Annotated[str, Field(min_length=1, max_length=96)]
 RequestId = Annotated[str, Field(min_length=1, max_length=128)]
 Positive = Annotated[int, Field(gt=0)]
+PlanSize = Annotated[int, Field(ge=100, le=5000)]
+GridSize = Annotated[int, Field(ge=10, le=200)]
 Length = Annotated[float, Field(gt=0)]
 Angle = Annotated[float, Field(ge=0, lt=360)]
 Value = bool | int | float | str
 Metric = Literal["temperature", "humidity", "illuminance", "occupancy"]
-Role = Literal["admin", "member", "guest"]
 Fault = Literal["offline", "timeout", "timeout_once"]
 
 
@@ -45,6 +47,14 @@ class Room(Input):
     polygon: Annotated[list[Point], Field(min_length=3)]
 
 
+class RoomCreate(Input):
+    floorPlanId: Positive
+    plan_revision: Positive
+    name: Name
+    polygon: Annotated[list[Point], Field(min_length=3, max_length=32)]
+    is_public: bool = False
+
+
 class Dock(Point):
     id: Key
     rot_deg: Angle = 0
@@ -67,26 +77,26 @@ class PlacedFurniture(Furniture):
 
 class FloorplanCreate(Input):
     name: Name
-    width_cm: Positive
-    height_cm: Positive
-    edit_grid_cm: Positive = 20
-    robot_grid_cm: Positive = 40
-    walls: list[Wall] = Field(default_factory=list)
-    openings: list[Opening] = Field(default_factory=list)
-    rooms: list[Room] = Field(default_factory=list)
-    furniture: list[PlacedFurniture] = Field(default_factory=list)
+    width_cm: PlanSize
+    height_cm: PlanSize
+    edit_grid_cm: GridSize = 20
+    robot_grid_cm: GridSize = 40
+    walls: Annotated[list[Wall], Field(max_length=200)] = Field(default_factory=list)
+    openings: Annotated[list[Opening], Field(max_length=200)] = Field(default_factory=list)
+    rooms: Annotated[list[Room], Field(max_length=200)] = Field(default_factory=list)
+    furniture: Annotated[list[PlacedFurniture], Field(max_length=200)] = Field(default_factory=list)
     dock: Dock | None = None
 
 
 class FloorplanSave(FloorplanCreate):
     id: Positive
     plan_revision: Positive
-    edit_grid_cm: Positive
-    robot_grid_cm: Positive
-    walls: list[Wall]
-    openings: list[Opening]
-    rooms: list[Room]
-    furniture: list[PlacedFurniture]
+    edit_grid_cm: GridSize
+    robot_grid_cm: GridSize
+    walls: Annotated[list[Wall], Field(max_length=200)]
+    openings: Annotated[list[Opening], Field(max_length=200)]
+    rooms: Annotated[list[Room], Field(max_length=200)]
+    furniture: Annotated[list[PlacedFurniture], Field(max_length=200)]
     dock: Dock | None
 
 
@@ -97,7 +107,7 @@ class FurnitureWrite(Furniture):
 class FurnitureImport(Input):
     floorPlanId: Positive
     plan_revision: Positive
-    furniture: list[Furniture]
+    furniture: Annotated[list[Furniture], Field(max_length=200)]
 
 
 class NumericRange(Input):
@@ -120,9 +130,25 @@ class DeviceTypeInput(Input):
     display_name: Name
     category: Key
     icon_url: Annotated[str, Field(max_length=512)] | None = None
+    model_url: Annotated[str, Field(max_length=512)] | None = None
     default_w_cm: Length
     default_h_cm: Length
-    capabilities: list[Capability] = Field(default_factory=list)
+    capabilities: Annotated[list[Capability], Field(max_length=32)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def safe_model_url(self) -> Self:
+        url = self.model_url
+        if url is None:
+            return self
+        message = "模型地址须为 /models/ 下的安全路径或 HTTPS 地址，且以 .glb 或 .gltf 结尾。"
+        if any(char.isspace() or ord(char) < 32 for char in url) or any(char in url for char in "\\?#"):
+            raise ValueError(message)
+        parsed = urlsplit(url)
+        local = url.startswith("/models/") and ".." not in parsed.path and "%" not in parsed.path
+        remote = url.startswith("https://") and parsed.hostname and parsed.username is None
+        if not (local or remote) or not parsed.path.endswith((".glb", ".gltf")):
+            raise ValueError(message)
+        return self
 
 
 class DevicePlacement(Input):
@@ -160,7 +186,7 @@ class DirectAction(Input):
     deviceId: DeviceId
     capability: Key
     value: Value
-    delay_ms: Annotated[int, Field(ge=0)] = 0
+    delay_ms: Annotated[int, Field(ge=0, le=300_000)] = 0
 
 
 class ComfortParams(Input):
@@ -180,7 +206,7 @@ class ComfortParams(Input):
 class DynamicAction(Input):
     deviceId: DeviceId
     calculator: Literal["comfort_temperature"]
-    delay_ms: Annotated[int, Field(ge=0)] = 0
+    delay_ms: Annotated[int, Field(ge=0, le=300_000)] = 0
     params: ComfortParams = Field(default_factory=ComfortParams)
 
 
@@ -206,7 +232,8 @@ class EnvRule(Rule):
 
 
 class Login(Input):
-    role: Role
+    username: Key
+    password: Annotated[str, Field(min_length=1, max_length=128)]
 
 
 class ResetDemo(Input):
@@ -227,7 +254,7 @@ class SensorChange(Input):
 
 class EnvContext(Input):
     season: Literal["summer", "winter", "spring_autumn"] | None = None
-    outdoor_temp: float | None = None
+    outdoor_temp: Annotated[float, Field(ge=-50, le=60)] | None = None
     sensor: SensorChange | None = None
 
 

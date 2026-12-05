@@ -1,5 +1,5 @@
 ﻿import { useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useEffect, type FormEvent } from 'react'
 import { Plus, X } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { CapabilityDataType, CapabilitySpec } from '../../types/smarthome'
@@ -27,10 +27,10 @@ const INITIAL_ROWS: CapabilityRow[] = [
   { ...EMPTY_ROW, id: 3, capKey: 'mode', dataType: 'enum', enumValues: 'auto, sleep', defaultValue: 'auto' },
 ]
 const DATA_TYPES: Record<CapabilityDataType, string> = {
-  boolean: '布尔',
+  boolean: '开关',
   integer: '整数',
   number: '数值',
-  enum: '枚举',
+  enum: '选项',
 }
 const NUMBER_FIELDS = [
   ['min', '下限'],
@@ -53,7 +53,7 @@ function readCapability(row: CapabilityRow): CapabilitySpec | string {
     const options = row.enumValues.split(/[,，]/).map((value) => value.trim()).filter(Boolean)
     const value = row.defaultValue.trim()
     if (new Set(options).size !== options.length || !options.includes(value)) {
-      return '枚举值须唯一，且默认值须在枚举列表内。'
+      return '每个选项只能写一次，默认值须从这些选项里选。'
     }
     return { ...base, range_or_enum: options, default_value: value }
   }
@@ -82,10 +82,18 @@ function readCapability(row: CapabilityRow): CapabilitySpec | string {
 
 export function AddDeviceTypeModal({ onClose }: Props) {
   const registerDeviceType = useSmartHomeStore((s) => s.registerDeviceType)
+  const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
   const [rows, setRows] = useState(INITIAL_ROWS)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const nextId = useRef(INITIAL_ROWS.length + 1)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const dialog = dialogRef.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
 
   const editRow = (id: number, patch: Partial<CapabilityRow>) => {
     setRows((current) => current.map((row) => row.id === id ? { ...row, ...patch } : row))
@@ -123,8 +131,9 @@ export function AddDeviceTypeModal({ onClose }: Props) {
       await registerDeviceType({
         type_code,
         display_name,
-        category: 'appliance',
+        category: String(form.get('category')),
         icon_url: null,
+        model_url: String(form.get('model_url')).trim() || null,
         default_w_cm,
         default_h_cm,
         capabilities,
@@ -138,11 +147,12 @@ export function AddDeviceTypeModal({ onClose }: Props) {
   }
 
   return (
-    <div className="glass-scrim">
-      <div role="dialog" aria-modal="true" aria-labelledby="add-device-type-title" className="island device-type-sheet">
+    <dialog ref={dialogRef} data-time={timeOfDay} aria-modal="true" aria-labelledby="add-device-type-title" className="island device-type-sheet"
+      onKeyDown={(event) => event.stopPropagation()}
+      onCancel={(event) => { event.preventDefault(); if (!submitting) onClose() }}>
         <div className="device-type-sheet-header flex items-center justify-between gap-3 px-5 py-4">
-          <h3 id="add-device-type-title" className="text-[16px] font-semibold text-(--text-primary)">新增设备类型</h3>
-          <button type="button" aria-label="关闭弹窗" onClick={onClose} className="glass-btn-secondary glass-icon-button">
+          <h2 id="add-device-type-title" className="text-[20px] font-semibold text-(--text-primary)">新增设备类型</h2>
+          <button type="button" aria-label="关闭弹窗" onClick={onClose} disabled={submitting} className="glass-btn-secondary glass-icon-button">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -155,7 +165,7 @@ export function AddDeviceTypeModal({ onClose }: Props) {
                 <input name="type_code" defaultValue="humidifier" maxLength={64} required className={fieldClass} />
               </label>
               <label className="space-y-1">
-                <span>显示名称</span>
+                <span>设备名称</span>
                 <input name="display_name" defaultValue="智能加湿器" maxLength={120} required className={fieldClass} />
               </label>
               <label className="space-y-1">
@@ -163,14 +173,27 @@ export function AddDeviceTypeModal({ onClose }: Props) {
                 <input name="default_w_cm" type="number" min="0" step="any" defaultValue={40} required className={fieldClass} />
               </label>
               <label className="space-y-1">
-                <span>默认高度（cm）</span>
+                <span>默认进深（cm）</span>
                 <input name="default_h_cm" type="number" min="0" step="any" defaultValue={40} required className={fieldClass} />
+              </label>
+              <label className="space-y-1">
+                <span>分类</span>
+                <select name="category" defaultValue="appliance" className={fieldClass}>
+                  <option value="appliance">家电</option>
+                  <option value="furniture">家具</option>
+                  <option value="lighting">灯具</option>
+                  <option value="sensor">传感器</option>
+                </select>
+              </label>
+              <label className="col-span-full space-y-1">
+                <span>3D 模型地址（选填）</span>
+                <input name="model_url" maxLength={512} placeholder="/models/chair.glb" className={fieldClass} />
               </label>
             </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <h4 className="text-[13px] font-semibold">设备能力</h4>
+                <h3 className="text-[13px] font-semibold">设备功能</h3>
                 <button
                   type="button"
                   onClick={() => {
@@ -179,7 +202,7 @@ export function AddDeviceTypeModal({ onClose }: Props) {
                   }}
                   className="glass-btn-secondary"
                 >
-                  <Plus className="h-3.5 w-3.5" /> 添加能力
+                  <Plus className="h-3.5 w-3.5" /> 添加功能
                 </button>
               </div>
               {rows.map((row, index) => (
@@ -224,7 +247,7 @@ export function AddDeviceTypeModal({ onClose }: Props) {
                   ) : row.dataType === 'enum' ? (
                     <div className="grid grid-cols-2 gap-2">
                       <label className="space-y-1">
-                        <span>枚举值（逗号分隔）</span>
+                        <span>选项（用逗号隔开）</span>
                         <input value={row.enumValues} onChange={(e) => editRow(row.id, { enumValues: e.target.value })} required className={fieldClass} />
                       </label>
                       <label className="space-y-1">
@@ -260,15 +283,14 @@ export function AddDeviceTypeModal({ onClose }: Props) {
 
           <div className="device-type-sheet-footer flex flex-wrap items-center justify-end gap-2 px-5 py-4">
             {error && <p role="alert" className="mr-auto text-[12px] text-(--danger)">{error}</p>}
-            <button type="button" onClick={onClose} className="glass-btn-secondary">
+            <button type="button" onClick={onClose} disabled={submitting} className="glass-btn-secondary">
               取消
             </button>
             <button type="submit" disabled={submitting} className="glass-btn-primary">
-              {submitting ? '注册中…' : '注册类型'}
+              {submitting ? '保存中…' : '保存类型'}
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </dialog>
   )
 }

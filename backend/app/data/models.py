@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, CheckConstraint, DateTime, Double, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, CheckConstraint, DateTime, Double, ForeignKey, Index, Integer, String, UniqueConstraint, false
 from sqlalchemy.dialects.mysql import DATETIME, VARCHAR
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -30,12 +30,47 @@ def opaque_key(length: int) -> String:
     return String(length).with_variant(VARCHAR(length, collation="utf8mb4_0900_bin"), "mysql")
 
 
+class UserAccount(Base):
+    __tablename__ = "user_account"
+    username: Mapped[str] = mapped_column(opaque_key(64), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(120))
+    role: Mapped[str] = mapped_column(String(16))
+    password_hash: Mapped[str] = mapped_column(String(256))
+    is_active: Mapped[bool]
+    created_at: Mapped[str] = mapped_column(UtcTimestamp())
+
+
+class UserSession(Base):
+    __tablename__ = "user_session"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(ForeignKey("user_account.username", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(String(16))
+    created_at: Mapped[str] = mapped_column(UtcTimestamp())
+    expires_at: Mapped[str] = mapped_column(UtcTimestamp())
+    revoked: Mapped[bool] = mapped_column(default=False, server_default=false())
+
+
+class SystemLog(Base):
+    __tablename__ = "system_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[str] = mapped_column(UtcTimestamp(), index=True)
+    category: Mapped[str] = mapped_column(String(24), index=True)
+    level: Mapped[str] = mapped_column(String(12))
+    actor: Mapped[str] = mapped_column(String(96))
+    role: Mapped[str] = mapped_column(String(16))
+    action: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str] = mapped_column(String(120))
+    detail: Mapped[str] = mapped_column(String(512))
+    status: Mapped[str] = mapped_column(String(16))
+
+
 class DeviceType(Base):
     __tablename__ = "device_type"
     type_code: Mapped[str] = mapped_column(opaque_key(64), primary_key=True)
     display_name: Mapped[str] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(String(64))
     icon_url: Mapped[str | None] = mapped_column(String(512))
+    model_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     default_w_cm: Mapped[float]
     default_h_cm: Mapped[float]
 

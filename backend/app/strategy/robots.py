@@ -3,11 +3,12 @@ from uuid import uuid4
 from ..control.errors import DemoError
 from ..control.telemetry import TelemetryControl
 from ..data.repository import Repository, Row, Store, timestamp
+from .audit import record_log
 from .contracts import RobotPlan, RobotStart
 from .errors import denied, require
 from .floorplans import ACTIVE, check_lock, check_revision, snapshot
 from .navigation import Grid, make_paths
-from .permissions import device_room
+from .permissions import Actor, device_room
 
 
 def current_cell(task: Row) -> list[int]:
@@ -28,8 +29,8 @@ class RobotService:
         self.telemetry = telemetry
         self.low_battery = low_battery
 
-    def plan(self, role: str, robot_id: str, body: RobotPlan) -> Row:
-        if role == "guest":
+    def plan(self, actor: Actor, robot_id: str, body: RobotPlan) -> Row:
+        if actor.role == "guest":
             denied()
         with self.store.transaction(write=True) as repo:
             room = robot_room(repo, robot_id)
@@ -49,10 +50,12 @@ class RobotService:
             repo.add("robot_task", task_id=task_id, robot_id=robot_id, floor_plan_id=plan["id"],
                      plan_revision=body.plan_revision, target_room_id=body.targetRoomId,
                      created_at=timestamp(), started_at=None, status="planned", plan=result, track=None)
+            record_log(repo, category="robot", action="robot_plan", target=robot_id,
+                       detail=f"规划清扫任务（{task_id}）。", actor=actor.identity, role=actor.role)
             return {key: value for key, value in result.items() if key not in {"targetCells", "dockTheta"}}
 
-    def start(self, role: str, robot_id: str, body: RobotStart) -> Row:
-        if role == "guest":
+    def start(self, actor: Actor, robot_id: str, body: RobotStart) -> Row:
+        if actor.role == "guest":
             denied()
         with self.store.transaction(write=True) as repo:
             room = robot_room(repo, robot_id)
@@ -74,6 +77,8 @@ class RobotService:
             task = repo.update("robot_task", task["task_id"], started_at=timestamp())
             self.telemetry.pose(repo, task, cell, "cleaning", initial_battery=initial,
                                 covered=cell if cell in plan["targetCells"] else None)
+            record_log(repo, category="robot", action="robot_start", target=robot_id,
+                       detail=f"启动清扫任务（{body.taskId}）。", actor=actor.identity, role=actor.role)
             return {"taskId": body.taskId, "plan_revision": body.plan_revision, "status": "accepted"}
 
     @staticmethod
@@ -101,16 +106,18 @@ class RobotService:
                 return {"pose": None, "cleanedCells": [], "trace": []}
             return task["track"]
 
-    def stop(self, role: str, robot_id: str) -> Row:
-        if role == "guest":
+    def stop(self, actor: Actor, robot_id: str) -> Row:
+        if actor.role == "guest":
             denied()
         with self.store.transaction(write=True) as repo:
             robot_room(repo, robot_id)
             task = self.latest(repo, robot_id, active=True)
+            record_log(repo, category="robot", action="robot_stop", target=robot_id,
+                       detail=f"停止清扫任务（{task['task_id']}）。", actor=actor.identity, role=actor.role)
             return self.telemetry.pose(repo, task, current_cell(task), "completed")
 
-    def recall(self, role: str, robot_id: str) -> Row:
-        if role == "guest":
+    def recall(self, actor: Actor, robot_id: str) -> Row:
+        if actor.role == "guest":
             denied()
         with self.store.transaction(write=True) as repo:
             room = robot_room(repo, robot_id)
@@ -124,8 +131,14 @@ class RobotService:
             if task["status"] in ("returning", "charging") or (
                 task["status"] == "completed" and current_cell(task) == task["plan"]["dockCell"]
             ):
-                return task["track"]
-            return self.begin_return(repo, task, current_cell(task))
+                track = task["track"]
+            else:
+                track = self.begin_return(repo, task, current_cell(task))
+            failed = track["pose"]["state"] == "failed"
+            record_log(repo, category="robot", action="robot_recall", target=robot_id,
+                       detail=f"召回机器人（{task['task_id']}）。", actor=actor.identity, role=actor.role,
+                       level="warning" if failed else "info", status="failed" if failed else "success")
+            return track
 
     def begin_return(self, repo: Repository, task: Row, cell: list[int]) -> Row:
         plan = task["plan"]
@@ -158,7 +171,7 @@ class RobotService:
         elif state == "returning":
             if cell == plan["dockCell"]:
                 self.telemetry.pose(repo, task, cell, "charging")
-            elif pose["battery"] <= 0:
+            elif pose["battery"] <= 0 or not plan.get("remainingReturn"):
                 self.telemetry.pose(repo, task, cell, "failed")
             else:
                 step, *remaining = plan["remainingReturn"]

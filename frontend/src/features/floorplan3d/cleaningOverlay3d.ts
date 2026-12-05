@@ -4,7 +4,7 @@ import { cmToWorld, disposeScene } from './sceneHelpers'
 
 type Coordinates = [number, number][]
 
-function roundedTile() {
+export function roundedTile() {
   const r = 0.19
   const s = 0.5
   const shape = new THREE.Shape()
@@ -75,6 +75,45 @@ export function buildCleaningOverlay(plan: FloorPlanSnapshot) {
   tiles.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
   group.add(tiles)
 
+  const dustMaterial = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { elapsed: { value: 0 }, color: { value: new THREE.Color('#e7cfa3') } },
+    vertexShader: `
+      uniform float elapsed;
+      varying vec2 puffUV;
+      void main() {
+        puffUV = uv;
+        vec3 anchor = instanceMatrix[3].xyz;
+        float phase = anchor.x * 13.0 + anchor.z * 17.0;
+        anchor.y += 0.009 * sin(elapsed * 1.9 + phase);
+        vec4 center = modelViewMatrix * vec4(anchor, 1.0);
+        center.xy += position.xy * instanceMatrix[0].x;
+        gl_Position = projectionMatrix * center;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 color;
+      varying vec2 puffUV;
+      void main() {
+        float edge = 1.0 - smoothstep(0.16, 0.5, length(puffUV - 0.5));
+        gl_FragColor = vec4(mix(color, vec3(1.0, 0.91, 0.71), edge * 0.47), edge * 0.78);
+        #include <colorspace_fragment>
+      }
+    `,
+  })
+  const dustGeometry = new THREE.PlaneGeometry(1, 1)
+  let dustCapacity = capacity * 3
+  const createDust = () => {
+    const mesh = new THREE.InstancedMesh(dustGeometry, dustMaterial, dustCapacity)
+    mesh.count = 0
+    mesh.frustumCulled = false
+    mesh.raycast = () => {}
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+    group.add(mesh)
+    return mesh
+  }
+  let dust = createDust()
+
   const planned = new THREE.Group()
   group.add(planned)
   let ribbonCapacity = 64
@@ -106,11 +145,16 @@ export function buildCleaningOverlay(plan: FloorPlanSnapshot) {
   let currentCleaned: Coordinates | undefined
   let currentTrace: Coordinates | undefined
   let currentRoute: RobotPlanResponse | null = null
+  let reachable: Coordinates = []
   return {
     group,
+    animate(elapsed: number) {
+      if (group.visible && dust.count) dustMaterial.uniforms.elapsed.value = elapsed
+    },
     sync(show: boolean, cleaned: Coordinates | undefined, trace: Coordinates | undefined, route: RobotPlanResponse | null) {
       group.visible = show
       if (!show) return
+      const dustChanged = route !== currentRoute || cleaned !== currentCleaned
       if (cleaned !== currentCleaned) {
         currentCleaned = cleaned
         tiles.count = cleaned?.length ?? 0
@@ -126,6 +170,8 @@ export function buildCleaningOverlay(plan: FloorPlanSnapshot) {
       }
       if (route !== currentRoute) {
         currentRoute = route
+        // The coverage path already accounts for connectivity and the requested target room.
+        reachable = route ? [...new Map(route.coveragePath.map((cell) => [cell.join(','), cell])).values()] : []
         disposeScene(planned)
         planned.clear()
         if (route) {
@@ -141,6 +187,33 @@ export function buildCleaningOverlay(plan: FloorPlanSnapshot) {
             planned.add(line)
           }
         }
+      }
+      if (dustChanged) {
+        if (reachable.length * 3 > dustCapacity) {
+          dust.removeFromParent()
+          dust.dispose()
+          dustCapacity = reachable.length * 3
+          dust = createDust()
+        }
+        const cleanedKeys = new Set(cleaned?.map((cell) => cell.join(',')))
+        let count = 0
+        for (const [row, col] of reachable) {
+          if (cleanedKeys.has(`${row},${col}`)) continue
+          const size = route!.grid.cellSizeCm
+          const seed = row * 13 + col * 7
+          const puffs = 2 + seed % 2
+          for (let i = 0; i < puffs; i++) {
+            const angle = seed + i * 2.39996
+            const x = (col + 0.5 + Math.cos(angle) * 0.22) * size
+            const z = (row + 0.5 + Math.sin(angle) * 0.22) * size
+            const radius = 0.021 + (seed + i) % 5 * 0.003
+            tile.makeScale(radius, radius, radius)
+            tile.setPosition(cmToWorld(plan, x, z, 0.035 + i * 0.013))
+            dust.setMatrixAt(count++, tile)
+          }
+        }
+        dust.count = count
+        dust.instanceMatrix.needsUpdate = true
       }
       if (trace !== currentTrace) {
         currentTrace = trace

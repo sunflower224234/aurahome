@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import type { FloorPlanSnapshot, Opening, Wall } from '../../types/smarthome'
 import {
-  ARCH_SUN, box, cmToWorld, containsPoint, createFloorTextureCache, designWindows,
+  TIME_OF_DAY_PRESETS, box, canvasTexture, cmToWorld, containsPoint, createFloorTextureCache, designWindows,
   floorGeometry, roomFloorAssetKey, solid, visibleBounds,
 } from './sceneHelpers'
 import type { FloorTextureKey } from './sceneHelpers'
@@ -89,6 +89,14 @@ function buildDoor(
 
   const frame = new THREE.Group()
   group.add(frame)
+  const hitProxy = new THREE.Mesh(
+    new THREE.BoxGeometry(width, doorHeight, thickness + 0.08),
+    new THREE.MeshBasicMaterial({
+      visible: false, transparent: true, opacity: 0, depthWrite: false, colorWrite: false, side: THREE.DoubleSide,
+    }),
+  )
+  hitProxy.position.set(width / 2, doorHeight / 2, 0)
+  frame.add(hitProxy)
   for (const x of [jamb / 2, width - jamb / 2]) {
     verticalGrain(box(frame, oak, jamb, doorHeight, thickness + 0.016, x, doorHeight / 2, 0, 0.004))
   }
@@ -148,15 +156,12 @@ function addWallContact(wall: THREE.Group, material: THREE.ShaderMaterial, x: nu
 function addSunbeam(wall: THREE.Group, x: number, width: number, thickness: number, side: number) {
   const nearY = 1.29
   const nearZ = side * (thickness / 2 + 0.012)
-  const travel = ARCH_SUN.clone().negate().applyAxisAngle(UP, -wall.rotation.y)
-  travel.multiplyScalar((nearY - 0.04) / -travel.y)
-  const farX = x + travel.x
-  const farZ = nearZ + travel.z
+  const travel = new THREE.Vector3()
   const half = width * 0.455
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.Float32BufferAttribute([
     x - half, nearY, nearZ, x + half, nearY, nearZ,
-    farX - half * 1.10, 0.04, farZ, farX + half * 1.10, 0.04, farZ,
+    x - half, 0.04, nearZ, x + half, 0.04, nearZ,
   ], 3))
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2))
   geometry.setIndex([0, 2, 1, 1, 2, 3])
@@ -185,12 +190,78 @@ function addSunbeam(wall: THREE.Group, x: number, width: number, thickness: numb
   })
   const mesh = new THREE.Mesh(geometry, material)
   mesh.raycast = () => {}
+  mesh.frustumCulled = false
   mesh.renderOrder = 1
   wall.add(mesh)
-  return (height: number) => {
-    uniforms.opacity.value = 0.065 * THREE.MathUtils.smoothstep(height, 1.10, 1.53)
+  let gain = 1
+  let heightFactor = 1
+  const updateOpacity = () => {
+    uniforms.opacity.value = 0.065 * heightFactor * gain
     mesh.visible = uniforms.opacity.value > 0.0001
   }
+  return {
+    resize(height: number) {
+      heightFactor = THREE.MathUtils.smoothstep(height, 1.29, 1.53)
+      updateOpacity()
+    },
+    setMood(tint: THREE.Color, strength: number, sun: THREE.Vector3) {
+      travel.copy(sun).negate().applyAxisAngle(UP, -wall.rotation.y)
+      travel.multiplyScalar((nearY - 0.04) / -travel.y)
+      gain = strength * THREE.MathUtils.smoothstep(travel.z * side, 0, 0.28)
+      uniforms.tint.value.copy(tint)
+      updateOpacity()
+      const positions = geometry.attributes.position
+      positions.setXYZ(2, x + travel.x - half * 1.10, 0.04, nearZ + travel.z)
+      positions.setXYZ(3, x + travel.x + half * 1.10, 0.04, nearZ + travel.z)
+      positions.needsUpdate = true
+    },
+  }
+}
+
+function galleryPrint(botanical: boolean) {
+  const map = canvasTexture(192, 224, (ctx) => {
+    ctx.fillStyle = '#f7eddd'
+    ctx.fillRect(0, 0, 192, 224)
+    if (botanical) {
+      ctx.fillStyle = '#e5c9a3'
+      ctx.beginPath()
+      ctx.arc(103, 105, 56, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = '#57634d'
+      ctx.lineWidth = 3
+      ctx.beginPath()
+      ctx.moveTo(79, 185)
+      ctx.quadraticCurveTo(132, 115, 105, 51)
+      ctx.stroke()
+      for (let i = 0; i < 6; i++) {
+        const y = 77 + i * 16
+        const x = 109 + Math.sin(i / 1.8) * 6
+        const side = i % 2 === 0 ? -1 : 1
+        ctx.fillStyle = i % 2 === 0 ? '#73836a' : '#a5a27b'
+        ctx.beginPath()
+        ctx.moveTo(x, y + 7)
+        ctx.quadraticCurveTo(x + 10 * side, y - 24, x + 37 * side, y - 17)
+        ctx.quadraticCurveTo(x + 29 * side, y + 4, x, y + 7)
+        ctx.fill()
+      }
+    } else {
+      ctx.fillStyle = '#ad604a'
+      ctx.beginPath()
+      ctx.arc(91, 97, 51, Math.PI, 0)
+      ctx.lineTo(142, 173)
+      ctx.lineTo(40, 173)
+      ctx.fill()
+      ctx.fillStyle = '#859279'
+      ctx.fillRect(99, 114, 59, 65)
+      ctx.fillStyle = '#efd6a8'
+      ctx.beginPath()
+      ctx.arc(120, 97, 30, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.strokeStyle = '#e4d5bf'
+    ctx.strokeRect(15, 15, 162, 194)
+  })
+  return new THREE.MeshStandardMaterial({ map, roughness: 0.93 })
 }
 
 export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textures: ProceduralPbr) {
@@ -257,6 +328,8 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
   const walls: Array<(camera: THREE.Vector3, dt: number, elevation: number) => boolean> = []
   const wallHeights = new Map<string, number>()
   const doors = new Map<string, ReturnType<typeof buildDoor>>()
+  const beams: Array<ReturnType<typeof addSunbeam>> = []
+  let prints: [THREE.MeshStandardMaterial, THREE.MeshStandardMaterial] | undefined
   for (const wall of plan.walls) {
     const wallGroup = new THREE.Group()
     wallGroup.name = wall.id
@@ -298,6 +371,33 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
         cap.position.y = height - CAP_DEPTH / 2
       })
       base(x, w)
+      if (Math.min(length, end) - Math.max(0, start) < 180) return
+      for (const side of [-1, 1]) {
+        const inset = thickness * 50 + 5
+        const roomX = wall.start.x_cm + (dx * x * 100 - dz * inset * side) / length
+        const roomZ = wall.start.y_cm + (dz * x * 100 + dx * inset * side) / length
+        if (!plan.rooms.some(({ polygon }) => containsPoint(polygon, roomX, roomZ))) continue
+        prints ??= [galleryPrint(false), galleryPrint(true)]
+        const gallery = new THREE.Group()
+        gallery.position.set(x, 1.16, side * (thickness / 2 + 0.009))
+        gallery.rotation.y = side === 1 ? 0 : Math.PI
+        wallGroup.add(gallery)
+        prints.forEach((print, index) => {
+          const frameX = index === 0 ? -0.235 : 0.235
+          const frameY = index === 0 ? 0 : -0.042
+          const width = index === 0 ? 0.38 : 0.32
+          const height = width * 224 / 192
+          box(gallery, oak, width + 0.034, height + 0.034, 0.021, frameX, frameY, 0.006, 0.005)
+          const picture = solid(gallery, new THREE.PlaneGeometry(width, height), print, frameX, frameY, 0.017)
+          picture.castShadow = false
+        })
+        resize.push((height) => {
+          gallery.visible = height >= 1.15
+          const scale = THREE.MathUtils.smoothstep(height, 1.15, 1.46)
+          gallery.scale.setScalar(Math.max(0.001, scale))
+          gallery.position.y = Math.min(1.16, height - CAP_DEPTH - 0.24 * scale)
+        })
+      }
     }
 
     let cursor = -thickness * 50
@@ -322,7 +422,9 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
       const x = (gap.start + gap.end) / 200
       base(x, w)
       if (normal && (normal.x < 0 || normal.y < 0)) {
-        resize.push(addSunbeam(wallGroup, x, w, thickness, -Math.sign(alongNormal)))
+        const beam = addSunbeam(wallGroup, x, w, thickness, -Math.sign(alongNormal))
+        beams.push(beam)
+        resize.push(beam.resize)
       }
       const sillY = 0.53
       const headerY = 1.43
@@ -371,8 +473,13 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
   }
 
   const direction = new THREE.Vector3()
+  const afternoon = TIME_OF_DAY_PRESETS.afternoon
+  const defaultSun = new THREE.Vector3(...afternoon.sunPosition)
   return {
     group, center, width, depth, wallHeights,
+    setSunMood(tint: THREE.Color, gain: number, sun = defaultSun) {
+      for (const beam of beams) beam.setMood(tint, gain, sun)
+    },
     updateCutaway(camera: THREE.Vector3, target: THREE.Vector3, dt: number) {
       direction.subVectors(camera, target).normalize()
       const vertical = Math.abs(direction.y)

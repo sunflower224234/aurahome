@@ -1,8 +1,10 @@
 import * as THREE from 'three'
-import type { DeviceProjection, FloorPlanSnapshot, PlacedFurniture, RobotPose, Room } from '../../types/smarthome'
+import type { DeviceProjection, DeviceType, FloorPlanSnapshot, PlacedFurniture, RobotPose, Room } from '../../types/smarthome'
 import { boundsOverlap, dockClearance, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from '../floorplan/furnitureGeometry'
-import { box, cmToWorld, containsPoint, floorGeometry, kelvinToHex, polygonBounds, solid } from './sceneHelpers'
+import { box, canvasTexture, cmToWorld, containsPoint, floorGeometry, kelvinToHex, polygonBounds, solid } from './sceneHelpers'
 import type { ProceduralPbr } from './proceduralPbr'
+import { buildCustomFurnitureMesh, customModelUrl } from './modelResolver3d'
+import { roundedTile } from './cleaningOverlay3d'
 
 export type FurnitureHit = {
   kind: 'furniture' | 'robot'
@@ -11,8 +13,10 @@ export type FurnitureHit = {
   name: string
   typeCode: string
 }
+export type PropHit = { kind: 'prop'; propId: 'living-tv'; name: string }
 type State = DeviceProjection['current_state']
-type Materials = ReturnType<typeof makeMaterials>
+export type FurnitureMaterials = ReturnType<typeof makeMaterials>
+type Materials = FurnitureMaterials
 
 function makeMaterials(textures: ProceduralPbr) {
   const wood = textures.wood()
@@ -277,9 +281,8 @@ function animatedRibbon(group: THREE.Group, w: number, d: number, strand: number
   return { mesh, uniforms }
 }
 
-function airConditioner(group: THREE.Group, w: number, d: number, m: Materials, front: number) {
+function airConditioner(group: THREE.Group, w: number, d: number, m: Materials) {
   const body = new THREE.Group()
-  body.rotation.y = front < 0 ? Math.PI : 0
   group.add(body)
   const depth = Math.min(d, 0.29)
   box(body, m.white, w, 0.242, depth, 0, 1.24, 0, 0.055)
@@ -426,28 +429,6 @@ function curtain(group: THREE.Group, w: number, d: number, m: Materials) {
   return { panels, width: w, openness: -1 }
 }
 
-function appliance(group: THREE.Group, w: number, d: number, m: Materials) {
-  const r = Math.min(w, d) * 0.48
-  const height = THREE.MathUtils.clamp(r * 2.7, 0.29, 0.84)
-  const housing = new THREE.Group()
-  housing.scale.set(w / (r * 2 / 0.96), 1, d / (r * 2 / 0.96))
-  group.add(housing)
-  const profile = [
-    [0, 0.018], [r * 0.76, 0.018], [r * 0.93, 0.038], [r, 0.075], [r, height - 0.035],
-    [r * 0.96, height - 0.012], [r * 0.85, height], [0, height],
-  ].map(([x, y]) => new THREE.Vector2(x, y))
-  solid(housing, new THREE.LatheGeometry(profile, 36), m.white, 0, 0, 0)
-  cylinder(housing, m.graphite, r * 0.72, r * 0.72, 0.009, 0, height, 0, 32)
-  for (let slot = -3; slot <= 3; slot++) {
-    const z = slot * r * 0.18
-    const length = 2 * Math.sqrt((r * 0.72) ** 2 - z ** 2)
-    box(housing, m.silver, length, 0.007, r * 0.075, 0, height + 0.006, z, 0.002)
-  }
-  const led = new THREE.MeshStandardMaterial({ color: '#a5bcb8', emissive: '#72bfae', emissiveIntensity: 0 })
-  solid(housing, new THREE.TorusGeometry(r * 0.98, 0.005, 8, 40), led, 0, height - 0.033, 0).rotation.x = -Math.PI / 2
-  return led
-}
-
 function vacuum(group: THREE.Group, w: number, d: number, m: Materials) {
   const r = Math.min(w, d) * 0.5
   const chassis = new THREE.Group()
@@ -507,6 +488,55 @@ function plant(group: THREE.Group, m: Materials) {
   }
 }
 
+function cinemaScreen(group: THREE.Group, w: number, height: number, m: Materials) {
+  const panel = new THREE.Group()
+  panel.name = 'Living room TV'
+  panel.position.y = height + 0.097 + w * 0.185
+  panel.rotation.x = -0.055
+  const tag: PropHit = { kind: 'prop', propId: 'living-tv', name: '客厅影院电视' }
+  group.add(panel)
+  const bezel = box(panel, m.graphite, w * 0.73, w * 0.37, 0.026, 0, 0, 0, 0.014)
+  bezel.userData = tag
+  const emissiveMap = canvasTexture(384, 186, (ctx) => {
+    const sky = ctx.createLinearGradient(0, 0, 0, 186)
+    for (const [offset, color] of [[0, '#573e6c'], [0.27, '#cb756b'], [0.51, '#f5ad78'],
+      [0.52, '#526e7d'], [1, '#172d4a']] as const) sky.addColorStop(offset, color)
+    ctx.fillStyle = sky
+    ctx.fillRect(0, 0, 384, 186)
+    ctx.fillStyle = '#ffdb9c'
+    ctx.beginPath()
+    ctx.arc(242, 80, 17, Math.PI, Math.PI * 2)
+    ctx.fill()
+    for (let i = 0; i < 14; i++) {
+      const y = 98 + i * 5.4
+      const length = 9 + i * 3 + Math.sin(i * 2.7) * 6
+      ctx.fillStyle = `rgba(255, 194, 139, ${0.39 - i * 0.022})`
+      ctx.fillRect(242 - length + Math.sin(i) * 9, y, length * 2, 1.5)
+    }
+  })
+  const material = new THREE.MeshStandardMaterial({
+    color: '#24282b', metalness: 0.22, roughness: 0.29, emissive: '#fff7ec', emissiveMap, emissiveIntensity: 0,
+  })
+  const surface = solid(panel, new THREE.PlaneGeometry(w * 0.684, w * 0.333), material, 0, 0, -0.014)
+  surface.userData = tag
+  surface.rotation.y = Math.PI
+  surface.castShadow = false
+  const light = new THREE.PointLight('#ffac88', 0, 2.2, 1.7)
+  light.position.set(0, 0, -0.18)
+  panel.add(light)
+  let on = false
+  let power = 0
+  return {
+    toggle() { on = !on; return on },
+    tick(elapsed: number, dt: number) {
+      power = damp(power, Number(on), dt)
+      const shimmer = 1 + 0.041 * Math.sin(elapsed * 2.2) + 0.022 * Math.sin(elapsed * 0.79)
+      material.emissiveIntensity = power * 1.18 * shimmer
+      light.intensity = power * 0.89 * shimmer
+    },
+  }
+}
+
 function consoleCabinet(group: THREE.Group, w: number, d: number, tv: boolean, m: Materials) {
   const height = tv ? 0.29 : 0.57
   box(group, m.oakEdge, w * 0.91, 0.055, d * 0.82, 0, 0.034, 0, 0.012)
@@ -517,14 +547,63 @@ function consoleCabinet(group: THREE.Group, w: number, d: number, tv: boolean, m
   }
   if (tv) {
     box(group, m.graphite, w * 0.28, 0.014, d * 0.38, 0, height + 0.06, 0, 0.006)
-    const screen = box(group, m.graphite, w * 0.73, w * 0.37, 0.026, 0, height + 0.097 + w * 0.185, 0, 0.017)
-    screen.rotation.x = -0.055
-    box(group, m.petrol, w * 0.66, w * 0.318, 0.004, 0, height + 0.097 + w * 0.185, -0.017, 0.002)
-      .rotation.x = -0.055
+    return cinemaScreen(group, w, height, m)
   } else {
     cylinder(group, m.cream, 0.037, 0.058, 0.101, w * 0.28, height + 0.104, 0)
     box(group, m.sage, w * 0.27, 0.023, d * 0.56, -w * 0.22, height + 0.065, 0, 0.006)
   }
+}
+
+function livingRoomRug(group: THREE.Group, plan: FloorPlanSnapshot, room: Room) {
+  const seating = plan.furniture.filter((item) => item.roomId === room.id && ['sofa', 'table'].includes(item.type_code))
+  if (seating.length === 0) return
+  const bounds = seating.map(furnitureBounds)
+  const floor = polygonBounds(room.polygon)
+  const left = Math.max(floor.left + 15, Math.min(...bounds.map((b) => b.left)) - 23)
+  const right = Math.min(floor.right - 15, Math.max(...bounds.map((b) => b.right)) + 23)
+  const top = Math.max(floor.top + 15, Math.min(...bounds.map((b) => b.top)) - 24)
+  const bottom = Math.min(floor.bottom - 15, Math.max(...bounds.map((b) => b.bottom)) - 14)
+  if (right <= left || bottom <= top || ![left, right].every((x) => [top, bottom].every((z) => containsPoint(room.polygon, x, z)))) return
+  const map = canvasTexture(512, 512, (ctx) => {
+    ctx.fillStyle = '#d8c8af'
+    ctx.fillRect(7, 15, 498, 482)
+    for (let x = 8; x < 505; x += 3) {
+      const tone = 169 + Math.round(20 * Math.sin(x * 0.91))
+      ctx.fillStyle = `rgba(${tone}, ${tone - 19}, ${tone - 36}, 0.23)`
+      ctx.fillRect(x, 15, 1, 482)
+      ctx.fillStyle = x % 2 ? '#ccbc9f' : '#ded0bb'
+      const length = 8 + Math.round((Math.sin(x * 1.27) + 1) * 3)
+      ctx.fillRect(x, 15 - length, 1.4, length)
+      ctx.fillRect(x, 497, 1.4, length)
+    }
+    for (let y = 16; y < 497; y += 3) {
+      ctx.fillStyle = y % 2 ? 'rgba(249, 239, 222, 0.34)' : 'rgba(143, 118, 89, 0.17)'
+      ctx.fillRect(7, y, 498, 1)
+    }
+    ctx.strokeStyle = '#b8a68c'
+    ctx.lineWidth = 2
+    ctx.strokeRect(24, 32, 464, 448)
+    ctx.strokeRect(30, 38, 452, 436)
+    ctx.strokeStyle = '#c3b298'
+    for (const y of [51, 461]) {
+      for (let x = 53; x < 480; x += 23) {
+        ctx.beginPath()
+        ctx.moveTo(x - 5, y)
+        ctx.lineTo(x, y - 4)
+        ctx.lineTo(x + 5, y)
+        ctx.lineTo(x, y + 4)
+        ctx.closePath()
+        ctx.stroke()
+      }
+    }
+  })
+  const rug = new THREE.Mesh(new THREE.PlaneGeometry((right - left) / 100, (bottom - top) / 100),
+    new THREE.MeshStandardMaterial({ map, roughness: 1, alphaTest: 0.25 }))
+  rug.rotation.x = -Math.PI / 2
+  rug.position.copy(cmToWorld(plan, (left + right) / 2, (top + bottom) / 2, 0.003))
+  rug.raycast = () => {}
+  rug.receiveShadow = true
+  group.add(rug)
 }
 
 function buildStaging(group: THREE.Group, plan: FloorPlanSnapshot, m: Materials) {
@@ -540,6 +619,8 @@ function buildStaging(group: THREE.Group, plan: FloorPlanSnapshot, m: Materials)
     occupied.push(dockClearance(point))
   }
   const living = plan.rooms.find(({ name }) => name.includes('客厅'))
+  if (living) livingRoomRug(group, plan, living)
+  let cinema: ReturnType<typeof cinemaScreen> | undefined
   const plantBox = living && findRoomLabelBounds(living, 47, 47, occupied)
   if (plantBox) {
     const g = new THREE.Group()
@@ -574,41 +655,63 @@ function buildStaging(group: THREE.Group, plan: FloorPlanSnapshot, m: Materials)
       g.position.copy(cmToWorld(plan, placement.x_cm, placement.y_cm))
       g.rotation.y = tv ? 0 : -Math.PI / 2
       group.add(g)
-      consoleCabinet(g, w / 100, d / 100, tv, m)
+      const screen = consoleCabinet(g, w / 100, d / 100, tv, m)
+      if (screen) cinema = screen
       contactPad(g, m, w / 100 + 0.14, d / 100 + 0.16)
       occupied.push(bounds)
       break
     }
   }
+  return cinema
 }
 
-function mountToWall(plan: FloorPlanSnapshot, item: PlacedFurniture, depth: number) {
+function mountToWall(plan: FloorPlanSnapshot, item: PlacedFurniture, room: Room, depth: number) {
   const position = cmToWorld(plan, item.x_cm, item.y_cm)
-  const angle = THREE.MathUtils.degToRad(item.rot_deg)
-  const localFront = new THREE.Vector2(-Math.sin(angle), Math.cos(angle))
-  let front = 1
+  let yaw = -THREE.MathUtils.degToRad(item.rot_deg)
   let wallId: string | null = null
-  let nearest = item.h_cm / 2 + 45
+  let nearest = Infinity
+  const halfWidth = item.w_cm / 2
+  const center = new THREE.Vector2(item.x_cm, item.y_cm)
   for (const wall of plan.walls) {
-    const axis = new THREE.Vector2(wall.end.x_cm - wall.start.x_cm, wall.end.y_cm - wall.start.y_cm)
+    const start = new THREE.Vector2(wall.start.x_cm, wall.start.y_cm)
+    const axis = new THREE.Vector2(wall.end.x_cm, wall.end.y_cm).sub(start)
     const length = axis.length()
     axis.divideScalar(length)
     const normal = new THREE.Vector2(-axis.y, axis.x)
-    if (Math.abs(normal.dot(localFront)) < 0.985) continue
-    const delta = new THREE.Vector2(item.x_cm - wall.start.x_cm, item.y_cm - wall.start.y_cm)
-    const along = delta.dot(axis)
-    const distance = delta.dot(normal)
-    if (along < item.w_cm / 2 || along > length - item.w_cm / 2 || Math.abs(distance) >= nearest) continue
-    if (plan.openings.some(({ wallId: oid, start_offset_cm, end_offset_cm }) =>
-      oid === wall.id && along + item.w_cm / 2 > start_offset_cm && along - item.w_cm / 2 < end_offset_cm)) continue
-    nearest = Math.abs(distance)
-    wallId = wall.id
-    const margin = Math.sign(distance || 1) * (Math.max(14, wall.thickness_cm) / 2 + depth * 50 + 1)
-    position.copy(cmToWorld(plan, wall.start.x_cm + axis.x * along + normal.x * margin,
-      wall.start.y_cm + axis.y * along + normal.y * margin))
-    front = Math.sign(normal.dot(localFront) * margin)
+    const along = center.clone().sub(start).dot(axis)
+    const openings = plan.openings.filter((opening) => opening.wallId === wall.id)
+    const candidates = [along, ...openings.flatMap((opening) => [
+      opening.start_offset_cm - halfWidth, opening.end_offset_cm + halfWidth,
+    ])]
+    for (let index = 0; index < room.polygon.length; index++) {
+      const a = room.polygon[index]
+      const b = room.polygon[(index + 1) % room.polygon.length]
+      const edgeStart = new THREE.Vector2(a.x_cm, a.y_cm).sub(start)
+      const edgeEnd = new THREE.Vector2(b.x_cm, b.y_cm).sub(start)
+      if (Math.abs(edgeStart.dot(normal)) > 1e-6 || Math.abs(edgeEnd.dot(normal)) > 1e-6) continue
+      const p = edgeStart.dot(axis)
+      const q = edgeEnd.dot(axis)
+      const min = Math.max(0, Math.min(p, q)) + halfWidth
+      const max = Math.min(length, Math.max(p, q)) - halfWidth
+      if (min > max) continue
+      for (const candidate of candidates) {
+        const offset = THREE.MathUtils.clamp(candidate, min, max)
+        if (openings.some(({ start_offset_cm, end_offset_cm }) =>
+          offset + halfWidth > start_offset_cm && offset - halfWidth < end_offset_cm)) continue
+        const anchor = start.clone().addScaledVector(axis, offset)
+        const distance = anchor.distanceToSquared(center)
+        if (distance >= nearest) continue
+        const side = containsPoint(room.polygon, anchor.x + normal.x, anchor.y + normal.y) ? 1 : -1
+        const margin = side * (Math.max(14, wall.thickness_cm) / 2 + depth * 50 + 1)
+        anchor.addScaledVector(normal, margin)
+        nearest = distance
+        wallId = wall.id
+        yaw = Math.atan2(normal.x * side, normal.y * side)
+        position.copy(cmToWorld(plan, anchor.x, anchor.y))
+      }
+    }
   }
-  return { position, front, wallId }
+  return { position, yaw, wallId }
 }
 
 function isDesk(item: PlacedFurniture, room: Room) {
@@ -637,25 +740,95 @@ function damp(current: number, target: number, dt: number) {
 type Fixture = {
   ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>
   tag: FurnitureHit
+  root: THREE.Group
+  visual: THREE.Group
+  target: THREE.Vector3
+  yaw: number
+  bounce: number
+  height: () => number
+  layout: (plan: FloorPlanSnapshot, item: PlacedFurniture) => void
   sync?: (state: State | undefined) => void
   tick?: (elapsed: number, dt: number, wallHeights?: Map<string, number>) => boolean
+  setLampBoost?: (boost: number) => void
 }
 
 const ROBOT_COLORS = { cleaning: '#45988e', returning: '#d4a13e', standby: '#8da694' }
+const PLACEMENT_CYAN = '#00e5ff'
 
-export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr) {
+function placementGrid(plan: FloorPlanSnapshot) {
+  const grid = new THREE.Group()
+  grid.name = 'Placement grid'
+  grid.visible = false
+  const material = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: {
+      origin: { value: new THREE.Vector2(plan.width_cm / 200, plan.height_cm / 200) },
+      step: { value: (plan.edit_grid_cm || 20) / 100 },
+    },
+    vertexShader: `
+      uniform vec2 origin;
+      uniform float step;
+      varying vec2 gridPoint;
+      void main() {
+        gridPoint = (position.xz + origin) / step;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec2 gridPoint;
+      void main() {
+        vec2 dist = abs(fract(gridPoint - 0.5) - 0.5) / fwidth(gridPoint);
+        float line = 1.0 - smoothstep(0.05, 1.0, min(dist.x, dist.y));
+        gl_FragColor = vec4(0.0, 0.88, 1.0, line * 0.30);
+        #include <colorspace_fragment>
+      }
+    `,
+  })
+  for (const room of plan.rooms) {
+    const mesh = new THREE.Mesh(floorGeometry(plan, room.polygon), material)
+    mesh.position.y = 0.006
+    mesh.raycast = () => {}
+    grid.add(mesh)
+  }
+  return grid
+}
+
+export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr, types: DeviceType[] = []) {
   const group = new THREE.Group()
   group.name = 'Furniture'
   const m = makeMaterials(textures)
   const rooms = new Map(plan.rooms.map((room) => [room.id, room]))
-  const fixtures: Fixture[] = []
+  const modelTypes = new Map(types.map((type) => [type.type_code, type]))
+  const fixtures = new Map<number, Fixture>()
   const ringGeometry = new THREE.RingGeometry(0.966, 1, 64).rotateX(-Math.PI / 2)
+  const glowGeometry = new THREE.RingGeometry(0.93, 1.04, 64).rotateX(-Math.PI / 2)
+  const glowMaterial = new THREE.MeshBasicMaterial({
+    color: PLACEMENT_CYAN, transparent: true, opacity: 0.20, depthWrite: false, toneMapped: false,
+  })
+  const hitMaterial = new THREE.MeshBasicMaterial({
+    visible: false, transparent: true, opacity: 0, depthWrite: false, colorWrite: false, side: THREE.DoubleSide,
+  })
   let selectedFurnitureId: number | null = null
   let selectedDeviceId: string | null = null
   let hovered: FurnitureHit | null = null
   let pose: RobotPose | undefined
+  let firstRobot: Fixture | undefined
+  let activeRobot: Fixture | undefined
+  const robotView = { position: new THREE.Vector3(), yaw: 0, active: false }
+  const robotFixtures = new Map<string, Fixture>()
+  let lastPlan = plan
+  let lampBoost = 1
+  let dragId: number | null = null
+  const dragPosition = new THREE.Vector3()
+  const grid = placementGrid(plan)
+  const footprint = new THREE.Mesh(roundedTile(), new THREE.MeshBasicMaterial({
+    color: PLACEMENT_CYAN, transparent: true, opacity: 0.40, depthWrite: false, toneMapped: false,
+  }))
+  footprint.visible = false
+  footprint.raycast = () => {}
+  group.add(grid, footprint)
 
-  buildStaging(group, plan, m)
+  const cinema = buildStaging(group, plan, m)
   if (plan.dock) {
     const station = new THREE.Group()
     station.position.copy(cmToWorld(plan, plan.dock.x_cm, plan.dock.y_cm))
@@ -666,6 +839,8 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr)
 
   for (const item of plan.furniture) {
     const root = new THREE.Group()
+    const visual = new THREE.Group()
+    root.add(visual)
     const room = rooms.get(item.roomId)!
     const w = item.w_cm / 100
     const d = item.h_cm / 100
@@ -673,41 +848,75 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr)
     const tag: FurnitureHit = { kind, furnitureId: item.id, deviceId: item.deviceId, name: item.name, typeCode: item.type_code }
     root.name = item.name
     root.userData = tag
-    root.position.copy(cmToWorld(plan, item.x_cm, item.y_cm))
-    root.rotation.y = -THREE.MathUtils.degToRad(item.rot_deg)
     group.add(root)
 
     const ring = new THREE.Mesh(ringGeometry,
-      new THREE.MeshBasicMaterial({ color: '#2c646b', transparent: true, depthWrite: false }))
+      new THREE.MeshBasicMaterial({ color: PLACEMENT_CYAN, transparent: true, depthWrite: false, toneMapped: false }))
     ring.position.y = 0.014
     ring.scale.set(w * 0.55 + 0.045, 1, d * 0.55 + 0.045)
     ring.raycast = () => {}
     ring.visible = false
+    const glow = new THREE.Mesh(glowGeometry, glowMaterial)
+    glow.position.y = -0.001
+    glow.raycast = () => {}
+    ring.add(glow)
     root.add(ring)
-    const fixture: Fixture = { ring, tag }
-    fixtures.push(fixture)
+    const type = modelTypes.get(item.type_code)
+    const modelOverride = Boolean(customModelUrl(type))
+    const target = new THREE.Vector3()
+    let mountedWall: string | null = null
+    let updateRoom: ((room: Room) => void) | undefined
+    let top = 0
+    const fixture: Fixture = {
+      ring, tag, root, visual, target, yaw: 0, bounce: 0, height: () => top,
+      layout(snapshot, placement) {
+        const room = rooms.get(placement.roomId)!
+        fixture.yaw = -THREE.MathUtils.degToRad(placement.rot_deg)
+        if (kind === 'robot' && snapshot.dock) {
+          const dock = snapshot.dock
+          target.copy(cmToWorld(snapshot, dock.x_cm, dock.y_cm, 0.052))
+          fixture.yaw = -THREE.MathUtils.degToRad(dock.rot_deg)
+        } else if (placement.type_code === 'ac' || placement.type_code === 'curtain') {
+          const mounted = mountToWall(snapshot, placement, room, placement.type_code === 'ac' ? Math.min(d, 0.29) : d)
+          target.copy(mounted.position)
+          fixture.yaw = mounted.yaw
+          mountedWall = mounted.wallId
+        } else if (placement.type_code === 'lamp' && placement.name.includes('台灯') && !modelOverride) {
+          target.copy(deskLampPosition(snapshot, placement, room))
+        } else {
+          target.copy(cmToWorld(snapshot, placement.x_cm, placement.y_cm))
+        }
+        updateRoom?.(room)
+      },
+    }
+    fixtures.set(item.id, fixture)
+    const attachCustom = () => {
+      const model = buildCustomFurnitureMesh(visual, item, type, w, d, m, textures.halation())
+      fixture.sync = model.sync
+      fixture.tick = model.tick
+      fixture.setLampBoost = model.setLampBoost
+      fixture.height = () => model.height
+    }
 
-    switch (item.type_code) {
+    switch (modelOverride && kind !== 'robot' ? 'custom' : item.type_code) {
       case 'sofa':
         contactPad(root, m, w + 0.21, d + 0.20)
-        sofa(root, w, d, m)
+        sofa(visual, w, d, m)
         break
       case 'bed':
         contactPad(root, m, w * 0.83, d + 0.20)
-        bed(root, w, d, m)
+        bed(visual, w, d, m)
         break
       case 'table':
         contactPad(root, m, w + 0.14, d + 0.14)
         if (isDesk(item, room)) {
-          desk(root, w, d, m)
+          desk(visual, w, d, m)
         } else {
-          coffeeTable(root, w, d, m)
+          coffeeTable(visual, w, d, m)
         }
         break
       case 'ac': {
-        const { position, front } = mountToWall(plan, item, Math.min(d, 0.29))
-        root.position.copy(position)
-        const ac = airConditioner(root, w, d, m, front)
+        const ac = airConditioner(visual, w, d, m)
         let power = 0
         fixture.sync = (state) => {
           power = state?.power === true ? 1 : 0
@@ -728,10 +937,16 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr)
         break
       }
       case 'lamp': {
-        if (item.name.includes('台灯')) root.position.copy(deskLampPosition(plan, item, room))
         const radius = Math.min(w, d) * 0.47
-        const source = lamp(root, item, plan, room, radius, m, textures.halation())
+        const source = lamp(visual, item, plan, room, radius, m, textures.halation())
         group.add(source.pool)
+        let poolRoom = room
+        updateRoom = (nextRoom) => {
+          if (nextRoom === poolRoom) return
+          poolRoom = nextRoom
+          source.pool.geometry.dispose()
+          source.pool.geometry = floorGeometry(plan, nextRoom.polygon)
+        }
         let strength = 0
         const targetColor = new THREE.Color('#ffb85c')
         fixture.sync = (state) => {
@@ -741,20 +956,22 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr)
         fixture.tick = (_elapsed, dt) => {
           source.strength = damp(source.strength, strength, dt)
           source.color.lerp(targetColor, 1 - Math.exp(-8 * dt))
-          source.light.intensity = source.strength * 7.2
+          const gain = source.strength * lampBoost
+          source.light.intensity = gain * 7.2
           source.light.color.copy(source.color)
           source.bulb.emissive.copy(source.color)
-          source.bulb.emissiveIntensity = source.strength * 1.15
+          source.bulb.emissiveIntensity = gain * 1.15
           if (source.shade) {
             source.shade.emissive.copy(source.color)
-            source.shade.emissiveIntensity = source.strength * 0.48
+            source.shade.emissiveIntensity = gain * 0.48
           }
           source.pool.visible = source.strength > 0.001
-          source.uniforms.strength.value = source.strength
+          source.uniforms.center.value.set(root.position.x, root.position.z)
+          source.uniforms.strength.value = gain
           source.uniforms.color.value.copy(source.color)
           source.halation.visible = source.pool.visible
           source.halation.material.color.copy(source.color)
-          source.halation.material.opacity = 0.185 * source.strength
+          source.halation.material.opacity = 0.185 * gain
           const haloSize = radius * (2.5 + 2.35 * source.strength)
           source.halation.scale.set(haloSize, haloSize, 1)
           return false
@@ -762,24 +979,18 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr)
         break
       }
       case 'curtain': {
-        const mounted = mountToWall(plan, item, d)
-        root.position.copy(mounted.position)
         const drapeGroup = new THREE.Group()
-        root.add(drapeGroup)
+        visual.add(drapeGroup)
         const drape = curtain(drapeGroup, w, d, m)
         let target = 0
         fixture.sync = (state) => { target = state ? Number(state.open_percent) / 100 : 0 }
         fixture.tick = (_elapsed, dt, wallHeights) => {
           let changed = false
-          if (mounted.wallId && wallHeights) {
-            const wallH = wallHeights.get(mounted.wallId)
-            if (wallH !== undefined) {
-              const targetScaleY = THREE.MathUtils.clamp((wallH - 0.04) / 1.48, 0.26, 1)
-              if (Math.abs(drapeGroup.scale.y - targetScaleY) > 0.002) {
-                drapeGroup.scale.y = targetScaleY
-                changed = true
-              }
-            }
+          const wallH = mountedWall && wallHeights ? wallHeights.get(mountedWall)! : 1.52
+          const targetScaleY = THREE.MathUtils.clamp((wallH - 0.04) / 1.48, 0.26, 1)
+          if (Math.abs(drapeGroup.scale.y - targetScaleY) > 0.002) {
+            drapeGroup.scale.y = targetScaleY
+            changed = true
           }
           const value = drape.openness < 0 ? target : damp(drape.openness, target, dt)
           if (value !== drape.openness) {
@@ -792,33 +1003,34 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr)
           }
           return changed
         }
+        fixture.height = () => top * drapeGroup.scale.y
         break
       }
       case 'robot': {
-        const led = vacuum(root, w, d, m)
-        if (plan.dock) {
-          root.position.copy(cmToWorld(plan, plan.dock.x_cm, plan.dock.y_cm, 0.052))
-          root.rotation.y = -THREE.MathUtils.degToRad(plan.dock.rot_deg)
-        }
+        if (modelOverride) attachCustom()
+        const led = modelOverride ? undefined : vacuum(visual, w, d, m)
+        const animateModel = fixture.tick
         const contact = contactPad(root, m, w + 0.16, d + 0.16)
-        const parked = root.position.clone()
-        const parkedAngle = root.rotation.y
         const goal = new THREE.Vector3()
+        firstRobot ??= fixture
+        if (item.deviceId !== null) robotFixtures.set(item.deviceId, fixture)
         fixture.tick = (elapsed, dt) => {
           const live = pose?.robotId === item.deviceId ? pose : undefined
           const status = live?.state
           const color = status === 'cleaning' ? ROBOT_COLORS.cleaning
             : status === 'returning' || status === 'charging' ? ROBOT_COLORS.returning : ROBOT_COLORS.standby
-          led.color.set(color)
-          led.emissive.copy(led.color)
-          led.emissiveIntensity = status === 'cleaning' ? 0.62 + 0.19 * Math.sin(elapsed * 4) : 0.43
+          if (led) {
+            led.color.set(color)
+            led.emissive.copy(led.color)
+            led.emissiveIntensity = status === 'cleaning' ? 0.62 + 0.19 * Math.sin(elapsed * 4) : 0.43
+          }
           if (live) {
             goal.set((live.x - plan.width_cm / 2) / 100, 0, (live.y - plan.height_cm / 2) / 100)
-            goal.y = plan.dock && Math.hypot(goal.x - parked.x, goal.z - parked.z) < 0.20 ? 0.052 : 0
+            goal.y = plan.dock && Math.hypot(goal.x - target.x, goal.z - target.z) < 0.20 ? 0.052 : 0
           } else {
-            goal.copy(parked)
+            goal.copy(target)
           }
-          const angle = live ? -THREE.MathUtils.degToRad(live.theta) : parkedAngle
+          const angle = live ? -THREE.MathUtils.degToRad(live.theta) : fixture.yaw
           const delta = Math.atan2(Math.sin(angle - root.rotation.y), Math.cos(angle - root.rotation.y))
           const moving = root.position.distanceToSquared(goal) > 0.000001 || Math.abs(delta) > 0.001
           if (moving) {
@@ -830,40 +1042,90 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr)
           }
           ring.position.y = 0.014 - root.position.y
           contact.position.y = 0.0025 - root.position.y
-          return moving
+          return Boolean(animateModel?.(elapsed, dt)) || moving
         }
         break
       }
       case 'dock':
-        dock(root, w, d, m)
+        dock(visual, w, d, m)
         break
-      default: {
-        const led = appliance(root, w, d, m)
-        let target = 0
-        fixture.sync = (state) => { target = state?.power === true ? 0.82 : 0 }
-        fixture.tick = (_elapsed, dt) => {
-          led.emissiveIntensity = damp(led.emissiveIntensity, target, dt)
-          return false
-        }
-        led.emissiveIntensity = 0
-      }
+      default:
+        contactPad(root, m, w + 0.12, d + 0.12)
+        attachCustom()
     }
+    visual.updateWorldMatrix(true, true)
+    const bounds = new THREE.Box3()
+    visual.traverse((object) => {
+      if (object instanceof THREE.Mesh && object.castShadow) {
+        top = Math.max(top, bounds.setFromObject(object).max.y)
+      }
+    })
+    if (kind === 'furniture') {
+      const proxy = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.max(w, 0.44), Math.max(top, 0.48), Math.max(d, 0.44)), hitMaterial,
+      )
+      proxy.position.set(0, Math.max(top, 0.45) / 2, 0)
+      proxy.castShadow = proxy.receiveShadow = false
+      root.add(proxy)
+    }
+    fixture.layout(plan, item)
+    root.position.copy(target)
+    root.rotation.y = fixture.yaw
   }
 
   function updateRings() {
-    for (const { tag, ring } of fixtures) {
+    for (const { tag, ring } of fixtures.values()) {
       const selected = tag.furnitureId === selectedFurnitureId || (tag.deviceId !== null && tag.deviceId === selectedDeviceId)
       ring.visible = selected || tag === hovered
-      ring.material.opacity = selected ? 0.78 : 0.41
+      ring.material.opacity = selected ? 0.95 : 0.58
     }
   }
 
   return {
-    group,
+    group, materials: Object.values(m),
+    syncPositions(snapshot: FloorPlanSnapshot) {
+      if (lastPlan === snapshot) return
+      lastPlan = snapshot
+      for (const item of snapshot.furniture) fixtures.get(item.id)!.layout(snapshot, item)
+    },
+    setEditing(editing: boolean) { grid.visible = editing },
+    setDragState(id: number | null, x_cm: number, y_cm: number, valid: boolean) {
+      dragId = id
+      footprint.visible = id !== null
+      if (id === null) return
+      const { ring, yaw } = fixtures.get(id)!
+      dragPosition.copy(cmToWorld(lastPlan, x_cm, y_cm))
+      footprint.position.copy(dragPosition)
+      footprint.position.y = 0.010
+      footprint.rotation.y = yaw
+      footprint.scale.set(ring.scale.x * 2, 1, ring.scale.z * 2)
+      footprint.material.color.set(valid ? PLACEMENT_CYAN : '#ff3b5c')
+    },
+    triggerBounce(id: number) { fixtures.get(id)!.bounce = 0.26 },
+    setLampBoost(boost: number) {
+      lampBoost = boost
+      for (const fixture of fixtures.values()) fixture.setLampBoost?.(boost)
+    },
+    toggleTv() { return cinema!.toggle() },
+    getItemTop(id: number, result: THREE.Vector3) {
+      const { visual, height } = fixtures.get(id)!
+      return visual.localToWorld(result.set(0, height() + 0.08, 0))
+    },
+    getItemPosition(id: number, result: THREE.Vector3) {
+      return fixtures.get(id)!.root.getWorldPosition(result)
+    },
+    getRobotWorldPosition() {
+      const fixture = activeRobot ?? firstRobot
+      if (!fixture) return null
+      fixture.root.getWorldPosition(robotView.position)
+      robotView.yaw = fixture.root.rotation.y
+      robotView.active = fixture === activeRobot && (pose?.state === 'cleaning' || pose?.state === 'returning')
+      return robotView
+    },
     syncDeviceVisuals(devices: Record<string, DeviceProjection>, furnitureId: number | null, deviceId: string | null) {
       selectedFurnitureId = furnitureId
       selectedDeviceId = deviceId
-      for (const { sync, tag } of fixtures) sync?.(tag.deviceId === null ? undefined : devices[tag.deviceId]?.current_state)
+      for (const { sync, tag } of fixtures.values()) sync?.(tag.deviceId === null ? undefined : devices[tag.deviceId]?.current_state)
       updateRings()
     },
     setHovered(hit: FurnitureHit | null) {
@@ -872,10 +1134,37 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr)
     },
     setRobotPose(nextPose: RobotPose | undefined) {
       pose = nextPose
+      activeRobot = nextPose ? robotFixtures.get(nextPose.robotId) : undefined
     },
     animateEffects(elapsed: number, dt: number, wallHeights?: Map<string, number>) {
       let shadowsChanged = false
-      for (const { tick } of fixtures) {
+      cinema?.tick(elapsed, dt)
+      for (const [id, fixture] of fixtures) {
+        const { tick, root, visual, target, yaw } = fixture
+        if (fixture.tag.kind !== 'robot') {
+          const lifted = dragId === id
+          const goal = lifted ? dragPosition : target
+          if (!root.position.equals(goal)) {
+            if (root.position.distanceToSquared(goal) < 0.000001) root.position.copy(goal)
+            else root.position.lerp(goal, 1 - Math.exp(-17 * dt))
+            shadowsChanged = true
+          }
+          const delta = Math.atan2(Math.sin(yaw - root.rotation.y), Math.cos(yaw - root.rotation.y))
+          if (root.rotation.y !== yaw) {
+            root.rotation.y = Math.abs(delta) < 0.001 ? yaw : root.rotation.y + delta * (1 - Math.exp(-14 * dt))
+            shadowsChanged = true
+          }
+          fixture.bounce = Math.max(0, fixture.bounce - dt)
+          const bounce = fixture.bounce > 0 ? Math.sin(fixture.bounce / 0.26 * Math.PI * 3) * (fixture.bounce / 0.26) ** 2 : 0
+          const height = damp(visual.position.y, lifted ? 0.10 : Math.max(0, bounce * 0.055), dt)
+          const scale = damp(visual.scale.x, lifted ? 1.03 : 1 - bounce * 0.077, dt)
+          const stretch = damp(visual.scale.y, lifted ? 1.03 : 1 + bounce * 0.115, dt)
+          if (height !== visual.position.y || scale !== visual.scale.x || stretch !== visual.scale.y) {
+            visual.position.y = height
+            visual.scale.set(scale, stretch, scale)
+            shadowsChanged = true
+          }
+        }
         if (tick?.(elapsed, dt, wallHeights)) shadowsChanged = true
       }
       return shadowsChanged

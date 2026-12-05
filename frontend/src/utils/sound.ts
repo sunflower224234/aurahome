@@ -73,3 +73,24 @@ export function playRobotStart(): void {
   tone(440, 0.09, 'triangle', 0.035, 0)
   tone(587.33, 0.13, 'triangle', 0.035, 0.08)
 }
+
+/** P3R 刀锋选框轻击：短促清脆水滴玻璃音 */
+export function playP3RBladeTick(): void {
+  tone(920, 0.045, 'triangle', 0.022, 0, 1280)
+}
+
+/** P3R 水波切屏/碎玻璃转场：空灵水流扫频和弦 */
+export function playP3RSweep(kind: 'arc' | 'shatter' | 'slash' = 'arc'): void {
+  if (kind === 'shatter') {
+    tone(740, 0.09, 'triangle', 0.03, 0, 1480)
+    tone(1108.73, 0.14, 'sine', 0.026, 0.035, 1661.2)
+    tone(554.37, 0.18, 'sine', 0.022, 0.06)
+    return
+  }
+  if (kind === 'slash') {
+    tone(660, 0.08, 'triangle', 0.026, 0, 1046.5)
+    return
+  }
+  tone(392, 0.16, 'sine', 0.028, 0, 784)
+  tone(587.33, 0.2, 'triangle', 0.02, 0.04, 880)
+}

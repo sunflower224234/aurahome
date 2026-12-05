@@ -2,18 +2,19 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
-from ..control.commands import CommandControl, command_payload, find_command, project_device, validate_command
+from ..control.commands import CommandControl, Receipt, command_payload, find_command, project_device, validate_command
 from ..control.errors import DemoError
 from ..control.stream import StateStream, snapshot_required
 from ..control.telemetry import TelemetryControl
 from ..data.repository import Repository, Row, Store, timestamp
 from ..data.seed import reset_demo
+from .audit import AuditService, record_log
 from .automation import AutomationService, SOURCES, condition_status, readings_for, rule_readings
 from .contracts import Command
 from .devices import DeviceService
 from .errors import denied, require
 from .floorplans import FloorplanService
-from .permissions import Actor, DemoAuth, authorize_device, may_see_device
+from .permissions import Actor, AuthService, authorize_device, may_see_device, seed_default_users
 from .robots import RobotService
 
 
@@ -26,7 +27,8 @@ class Demo:
         self.control = control
         self.stream = stream
         self.override_minutes = override_minutes
-        self.auth = DemoAuth()
+        self.auth = AuthService(store)
+        self.audit = AuditService(store)
         self.floorplans = FloorplanService(store)
         self.devices = DeviceService(store, control)
         self.automation = AutomationService(store, control, telemetry)
@@ -35,17 +37,22 @@ class Demo:
 
     def initialize(self) -> None:
         with self.store.transaction(write=True) as repo:
+            seed_default_users(repo)
             if repo.get("demo_context", 1) is None:
                 reset_demo(repo, "full", invalidate=False)
             else:
-                self.control.recover(repo)
+                for command in repo.list("command_log", status="accepted"):
+                    self.settle_command(repo, command, self.control.timeout(), timestamp())
                 self.robots.recover(repo)
 
-    def reset(self, role: str, preset: str) -> Row:
-        if role != "admin":
+    def reset(self, actor: Actor, preset: str) -> Row:
+        if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
             reset_demo(repo, preset)
+            label = "完整演示" if preset == "full" else "空白演示"
+            record_log(repo, category="system", action="demo_reset", target=preset,
+                       detail=f"重置为{label}环境。", actor=actor.identity, role=actor.role)
         self.generation += 1
         self.automation.delays.clear()
         return {"preset": preset}
@@ -64,7 +71,11 @@ class Demo:
             safety = self.automation.safety_reason(repo, device_id, body.capability, body.value)
             if safety is not None:
                 raise DemoError(409, "SAFETY_PROTECTED", safety)
-            return self.control.accept(repo, actor.identity, "user", device, data)
+            accepted = self.control.accept(repo, actor.identity, "user", device, data)
+            record_log(repo, category="device", action="device_command", target=device_id,
+                       detail=f"提交 {body.capability} 指令（{body.requestId}）。",
+                       actor=actor.identity, role=actor.role, status="accepted")
+            return accepted
 
     def command_result(self, actor: Actor, request_id: str) -> Row:
         with self.store.transaction() as repo:
@@ -77,15 +88,17 @@ class Demo:
                 denied()
             return command_payload(command)
 
-    def release_override(self, role: str, device_id: str) -> Row:
+    def release_override(self, actor: Actor, device_id: str) -> Row:
         with self.store.transaction(write=True) as repo:
             device = require(repo, "device_instance", device_id)
-            authorize_device(repo, role, device, control=True)
+            authorize_device(repo, actor.role, device, control=True)
             if self.automation.pending_manual(repo, device_id):
                 raise DemoError(409, "DEVICE_BUSY", "请等待手动指令结算。")
             if device["manual_override_until"] is not None:
                 device = repo.update("device_instance", device_id, manual_override_until=None, updated_at=timestamp())
                 self.control.publish_device(repo, device)
+            record_log(repo, category="device", action="release_override", target=device_id,
+                       detail="请求解除设备手动接管。", actor=actor.identity, role=actor.role)
             return project_device(device)
 
     def get_state_snapshot(self, role: str) -> Row:
@@ -104,8 +117,9 @@ class Demo:
                 "robotTracks": list(tracks.values()),
             }
 
-    async def subscribe_state(self, actor: Actor, cursor: int) -> AsyncIterator[Row]:
+    async def subscribe_state(self, token: str | None, cursor: int) -> AsyncIterator[Row]:
         async for item in self.stream.subscribe(cursor):
+            actor = self.auth.authenticate(token)
             if actor.role == "guest" and not self.guest_event_visible(actor, item):
                 # The shared cursor cannot skip a private event without a new snapshot.
                 raise snapshot_required()
@@ -178,7 +192,20 @@ class Demo:
             if receipt.status == "success" and command["source"] == "user":
                 until = timestamp(finished + timedelta(minutes=self.override_minutes))
                 repo.update("device_instance", device_id, manual_override_until=until)
-            self.control.settle(repo, command, receipt, timestamp(finished))
+            self.settle_command(repo, command, receipt, timestamp(finished))
+
+    def settle_command(self, repo: Repository, command: Row, receipt: Receipt, finished_at: str) -> None:
+        result = self.control.settle(repo, command, receipt, finished_at)
+        if result["status"] == "success":
+            return
+        identity = command["actor"]
+        role = "system"
+        if command["source"] == "user":
+            user = repo.get("user_account", identity.split(":", 1)[1])
+            role = user["role"] if user is not None else "unknown"
+        record_log(repo, category="device", action="device_command", target=command["device_id"],
+                   detail=f"指令 {command['request_id']} 结算失败。{result['error']['message']}",
+                   actor=identity, role=role, level="warning", status=result["status"])
 
     async def environment_loop(self) -> None:
         while True:

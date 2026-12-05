@@ -5,11 +5,11 @@ from contextlib import AbstractContextManager, contextmanager
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from sqlalchemy import create_engine, delete, event, func, select
+from sqlalchemy import create_engine, delete, event, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from .models import Base, EnvSample, StateEvent, StreamHead
+from .models import Base, EnvSample, StateEvent, StreamHead, SystemLog
 
 Row = dict[str, Any]
 TABLES = {model.__tablename__: model for model in Base.__subclasses__()}
@@ -31,6 +31,10 @@ class Repository(Protocol):
     def emit(self, kind: str, entity_id: str, payload: Row, ts: str) -> None: ...
     def events_after(self, seq: int) -> list[Row]: ...
     def latest_samples(self) -> list[Row]: ...
+    def system_logs(
+        self, *, include_auth: bool, category: str | None = None, level: str | None = None,
+        q: str | None = None, limit: int | None = None,
+    ) -> list[Row]: ...
     def invalidate_stream(self) -> None: ...
 
 
@@ -97,6 +101,26 @@ class SqlRepository:
         statement = select(EnvSample).where(EnvSample.id.in_(ids)).order_by(EnvSample.id)
         return [self.fields(record) for record in self.session.scalars(statement)]
 
+    def system_logs(
+        self, *, include_auth: bool, category: str | None = None, level: str | None = None,
+        q: str | None = None, limit: int | None = None,
+    ) -> list[Row]:
+        statement = select(SystemLog).order_by(SystemLog.created_at.desc(), SystemLog.id.desc())
+        if not include_auth:
+            statement = statement.where(SystemLog.category != "auth")
+        if category is not None:
+            statement = statement.where(SystemLog.category == category)
+        if level is not None:
+            statement = statement.where(SystemLog.level == level)
+        if q:
+            statement = statement.where(or_(*(
+                column.icontains(q, autoescape=True)
+                for column in (SystemLog.actor, SystemLog.action, SystemLog.target, SystemLog.detail)
+            )))
+        if limit is not None:
+            statement = statement.limit(limit)
+        return [self.fields(record) for record in self.session.scalars(statement)]
+
     def invalidate_stream(self) -> None:
         self.stream_changed = True
         head = self.session.get_one(StreamHead, 1)
@@ -126,6 +150,12 @@ class SqlStore:
 
     def initialize(self) -> None:
         Base.metadata.create_all(self.engine)
+        if self.sqlite:
+            with self.engine.begin() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                columns = connection.exec_driver_sql("PRAGMA table_info(device_type)")
+                if "model_url" not in {column.name for column in columns}:
+                    connection.exec_driver_sql("ALTER TABLE device_type ADD COLUMN model_url VARCHAR(512)")
         with self.transaction(write=True) as repo:
             if repo.get("stream_head", 1) is None:
                 repo.add("stream_head", id=1, seq=0, replay_floor=0)
@@ -142,3 +172,6 @@ class SqlStore:
             yield repository
         if repository.stream_changed and self.notify is not None:
             self.notify()
+
+    def close(self) -> None:
+        self.engine.dispose()

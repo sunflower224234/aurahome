@@ -1,5 +1,8 @@
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -8,6 +11,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from backend.app.main import create_app
+from backend.app.strategy import permissions
 
 LAMP = "dev-lamp-living-01"
 MAIN_LAMP = "dev-lamp-living-main-01"
@@ -64,6 +68,14 @@ def new_plan(client, revision=1, target_room=None):
     })
 
 
+def login(client, username="admin"):
+    return expect(client.post("/api/auth/login", json={"username": username, "password": f"{username}123"}))
+
+
+def bearer(session):
+    return {"Authorization": f"Bearer {session['token']}"}
+
+
 @pytest.fixture
 def database_url(tmp_path):
     return f"sqlite:///{(tmp_path / 'demo.sqlite3').as_posix()}"
@@ -72,6 +84,7 @@ def database_url(tmp_path):
 @pytest.fixture
 def client(database_url):
     with TestClient(create_app(database_url)) as connection:
+        login(connection)
         yield connection
 
 
@@ -150,6 +163,12 @@ def test_configuration_only_humidifier_control(client):
     assert result(client, "set-mist")["status"] == "success"
     assert state(client, device["deviceId"])["current_state"]["mist_percent"] == 65
     assert expect(client.get(f"/api/furniture/{item['id']}"))["deviceId"] == device["deviceId"]
+    assert client.delete(f"/api/devices/{device['deviceId']}").status_code == 204
+    logs = expect(client.get("/api/logs", params={"category": "device"}))
+    actions = {(log["action"], log["target"]) for log in logs}
+    assert ("device_type_write", template["type_code"]) in actions
+    assert ("device_create", device["deviceId"]) in actions
+    assert ("device_delete", device["deviceId"]) in actions
 
 
 def test_fault_receipts_timeout_retry_and_override(client):
@@ -217,19 +236,231 @@ def test_full_blank_reset_geometry_and_atomic_furniture_import(client):
 
 def test_guest_login_visibility_and_forbidden_actions(client):
     floor = expect(client.get("/api/floorplans/1"))
-    session = expect(client.post("/api/auth/login", json={"role": "guest"}))
+    session = login(client, "guest")
+    spoof = {"X-Demo-Role": "admin"}
     assert session["role"] == "guest" and session["token"]
-    assert [room["id"] for room in expect(client.get("/api/floorplans/1"))["rooms"]] == [101]
+    guest_plan = expect(client.get("/api/floorplans/1"))
+    assert [room["id"] for room in guest_plan["rooms"]] == [101]
+    assert len(guest_plan["walls"]) == 4
+    assert all(wall[edge]["x_cm"] <= 600 for wall in guest_plan["walls"] for edge in ("start", "end"))
+    guest_openings = {opening["id"]: opening for opening in guest_plan["openings"]}
+    assert guest_openings["door-study"]["wallId"] == guest_openings["door-bedroom"]["wallId"]
+    assert (guest_openings["door-study"]["start_offset_cm"], guest_openings["door-study"]["end_offset_cm"]) == (460, 580)
     assert BEDROOM_LAMP not in [device["deviceId"] for device in expect(client.get("/api/state/snapshot"))["devices"]]
-    error(client.put("/api/floorplans/1", json=floor), 403, "FORBIDDEN")
+    error(client.put("/api/floorplans/1", json=floor, headers=spoof), 403, "FORBIDDEN")
     error(command(client, BEDROOM_LAMP, "power", True, "guest-bedroom"), 403, "FORBIDDEN")
     error(command(client, AC, "power", True, "guest-ac"), 403, "FORBIDDEN")
     expect(command(client, LAMP, "power", True, "guest-light"), 202)
     assert result(client, "guest-light")["status"] == "success"
     assert client.post("/api/auth/logout").status_code == 204
-    assert len(expect(client.get("/api/rooms"))) == 3
-    error(client.get("/api/rooms", headers={"Authorization": f"Bearer {session['token']}"}), 401, "UNAUTHORIZED")
-    assert len(expect(client.get("/api/rooms", headers={"X-Demo-Role": "guest"}))) == 1
+    error(client.get("/api/rooms", headers=bearer(session)), 401, "UNAUTHORIZED")
+    error(client.get("/api/rooms", headers=spoof), 401, "UNAUTHORIZED")
+
+
+def test_auth_required_lockout_and_current_user(client, monkeypatch):
+    client.cookies.clear()
+    error(client.get("/api/auth/me"), 401, "UNAUTHORIZED")
+    error(client.get("/api/floorplans"), 401, "UNAUTHORIZED")
+    error(client.get("/api/rooms?token=invalid", headers={"Authorization": "Bearer invalid"}), 401, "UNAUTHORIZED")
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/ws/state?afterSeq=0") as socket:
+            socket.receive_json()
+    assert (closed.value.code, closed.value.reason) == (4401, "UNAUTHORIZED")
+
+    now = monotonic()
+    monkeypatch.setattr(permissions, "monotonic", lambda: now)
+    for _ in range(5):
+        error(client.post("/api/auth/login", json={"username": "member", "password": "wrong"}),
+              401, "INVALID_CREDENTIALS")
+    correct = {"username": "member", "password": "member123"}
+    error(client.post("/api/auth/login", json=correct), 429, "TOO_MANY_REQUESTS")
+    admin = login(client)
+    warnings = expect(client.get("/api/logs", params={"category": "auth", "level": "warning", "q": "member"}))
+    assert [log["status"] for log in warnings] == ["locked", *(["failed"] * 5)]
+
+    now += 31
+    member = login(client, "member")
+    assert expect(client.get("/api/auth/me")) == {
+        "authenticated": True, "role": "member", "expiresAt": member["expiresAt"],
+        "user": {"username": "member", "displayName": "家庭成员", "role": "member"},
+    }
+    assert expect(client.get("/api/auth/me", headers=bearer(admin)))["role"] == "admin"
+    error(client.get("/api/auth/me", headers={"Authorization": "Bearer invalid"}), 401, "UNAUTHORIZED")
+    cursor = expect(client.get("/api/state/snapshot"))["seq"]
+    client.cookies.clear()
+    error(client.get("/api/auth/me", params={"token": member["token"]}), 401, "UNAUTHORIZED")
+    with client.websocket_connect(f"/ws/state?afterSeq={cursor}&token={member['token']}") as socket:
+        assert socket.receive_json()["seq"] == cursor + 1
+        assert client.post("/api/auth/logout", headers=bearer(member)).status_code == 204
+        after_logout = expect(client.get("/api/state/snapshot", headers=bearer(admin)))["seq"]
+        with pytest.raises(WebSocketDisconnect) as revoked:
+            while True:
+                assert socket.receive_json()["seq"] <= after_logout
+        assert (revoked.value.code, revoked.value.reason) == (4401, "UNAUTHORIZED")
+
+
+def test_auth_persistence_and_sqlite_model_column_upgrade(database_url, tmp_path):
+    with TestClient(create_app(database_url)) as client:
+        session = login(client)
+        expect(client.post("/api/demo/reset", json={"preset": "full"}))
+        assert expect(client.get("/api/auth/me"))["user"] == session["user"]
+
+    db_path = tmp_path / "demo.sqlite3"
+    digest = sha256(session["token"].encode()).hexdigest()
+    with sqlite3.connect(db_path) as connection:
+        accounts = connection.execute("SELECT username, password_hash FROM user_account ORDER BY username").fetchall()
+        assert [username for username, _ in accounts] == ["admin", "guest", "member"]
+        assert len({encoded.split("$")[1] for _, encoded in accounts}) == 3
+        for username, encoded in accounts:
+            scheme, salt, password_hash = encoded.split("$")
+            assert scheme == "scrypt" and (len(salt), len(password_hash)) == (32, 128)
+            assert permissions.verify_password(f"{username}123", encoded)
+        stored_hash, starts_at, expires_at = connection.execute(
+            "SELECT token_hash, created_at, expires_at FROM user_session"
+        ).fetchone()
+        assert stored_hash == digest
+        assert datetime.fromisoformat(expires_at) - datetime.fromisoformat(starts_at) == timedelta(hours=24)
+        connection.execute("ALTER TABLE device_type DROP COLUMN model_url")
+
+    headers = bearer(session)
+    with TestClient(create_app(database_url)) as client:
+        assert expect(client.get("/api/auth/me", headers=headers))["user"] == session["user"]
+        assert {log["action"] for log in expect(client.get("/api/logs", headers=headers))} >= {"login", "demo_reset"}
+        types = expect(client.get("/api/furniture-types", headers=headers))
+        assert types and all(item["model_url"] is None for item in types)
+        with sqlite3.connect(db_path) as connection:
+            connection.execute("UPDATE user_session SET expires_at = ? WHERE token_hash = ?",
+                               ("2000-01-01 00:00:00.000", digest))
+        error(client.get("/api/auth/me", headers=headers), 401, "UNAUTHORIZED")
+
+
+def test_room_create_validates_geometry_revision_and_robot_lock(client):
+    plan = expect(client.post("/api/floorplans", json={"name": "测试户型", "width_cm": 300, "height_cm": 300}), 201)
+    polygon = [{"x_cm": x, "y_cm": y} for x, y in [(10, 10), (100, 10), (100, 100), (10, 100)]]
+    body = {"floorPlanId": plan["id"], "plan_revision": 1, "name": "测试书房", "polygon": polygon}
+    error(client.post("/api/rooms", json={**body, "polygon": polygon[:2]}), 422, "INVALID_GEOMETRY")
+    error(client.post("/api/rooms", json={**body, "polygon": [polygon[i] for i in (0, 2, 1, 3)]}),
+          422, "INVALID_GEOMETRY")
+    room = expect(client.post("/api/rooms", json=body), 201)
+    assert room == {"id": room["id"], **body, "plan_revision": 2, "is_public": False}
+    assert expect(client.get("/api/rooms", params={"floorPlanId": plan["id"]}))[0]["id"] == room["id"]
+    error(client.post("/api/rooms", json=body), 409, "PLAN_REVISION_MISMATCH")
+    error(client.post("/api/rooms", json={**body, "plan_revision": 2}), 422, "INVALID_GEOMETRY")
+    assert expect(client.get(f"/api/floorplans/{plan['id']}"))["plan_revision"] == 2
+
+    task = expect(new_plan(client), 201)
+    expect(client.post(f"{ROBOT}/tasks", json={"taskId": task["taskId"], "plan_revision": 1}), 202)
+    error(client.post("/api/rooms", json={**body, "floorPlanId": 1}), 409, "PLAN_LOCKED")
+
+    admin = login(client)
+    login(client, "member")
+    error(client.post("/api/rooms", json=body), 403, "FORBIDDEN")
+    login(client, "guest")
+    assert expect(client.get("/api/rooms", params={"floorPlanId": plan["id"]})) == []
+    public_polygon = [{**point, "x_cm": point["x_cm"] + 100} for point in polygon]
+    public = expect(client.post("/api/rooms", headers=bearer(admin), json={
+        **body, "plan_revision": 2, "polygon": public_polygon, "name": "公共房间", "is_public": True,
+    }), 201)
+    assert [item["id"] for item in expect(client.get("/api/rooms", params={"floorPlanId": plan["id"]}))] == [public["id"]]
+
+
+def test_system_logs_filters_export_and_role_isolation(client):
+    admin = login(client)
+    lamp_path = f"/api/devices/{LAMP}"
+    lamp = expect(client.get(lamp_path))
+    expect(client.put(lamp_path, json={"name": lamp["name"], "furnitureId": lamp["furnitureId"], "fault": "offline"}))
+    request_id = "Audit-Failed-Command"
+    expect(command(client, LAMP, "power", True, request_id), 202)
+    expect(command(client, LAMP, "power", True, request_id), 202)
+    assert result(client, request_id)["status"] == "failed"
+    submitted = expect(client.get("/api/logs", params={"category": "device", "q": request_id.lower()}))
+    assert [(log["action"], log["status"], log["level"], log["target"], log["actor"], log["role"]) for log in submitted] == [
+        ("device_command", "failed", "warning", LAMP, "user:admin", "admin"),
+        ("device_command", "accepted", "info", LAMP, "user:admin", "admin"),
+    ]
+    assert expect(client.get("/api/logs", params={"q": request_id, "limit": 1})) == submitted[:1]
+    assert expect(client.get("/api/logs", params={"q": "%"})) == []
+    expect(client.delete(f"{lamp_path}/manual-override"))
+    expect(client.post("/api/demo/reset", json={"preset": "blank"}))
+
+    login(client, "guest")
+    error(client.get("/api/logs"), 403, "FORBIDDEN")
+    error(client.get("/api/logs/export"), 403, "FORBIDDEN")
+    assert client.post("/api/auth/logout").status_code == 204
+    login(client, "member")
+    assert expect(client.get("/api/logs", params={"category": "auth"})) == []
+    household = expect(client.get("/api/logs"))
+    assert {"release_override", "device_command", "demo_reset"} <= {log["action"] for log in household}
+    assert all(log["category"] != "auth" for log in household)
+    error(client.get("/api/logs/export"), 403, "FORBIDDEN")
+
+    all_logs = expect(client.get("/api/logs", headers=bearer(admin)))
+    auth = [log for log in all_logs if log["category"] == "auth"]
+    assert ("login", "user:member") in {(log["action"], log["actor"]) for log in auth}
+    assert ("logout", "user:guest") in {(log["action"], log["actor"]) for log in auth}
+    assert [log for log in all_logs if log["category"] != "auth"] == household
+    export = expect(client.get("/api/logs/export", headers=bearer(admin)))
+    assert export["exportedAt"].endswith("Z") and export["count"] == len(all_logs)
+    assert export["logs"] == all_logs
+
+
+def test_security_input_bounds_and_model_url(client):
+    body = {"name": "测试户型", "width_cm": 100, "height_cm": 100}
+    for fields in ({"width_cm": 100_000}, {"robot_grid_cm": 1}, {"rooms": [{}] * 201}):
+        error(client.post("/api/floorplans", json={**body, **fields}), 422, "INVALID_GEOMETRY")
+    floor = expect(client.get("/api/floorplans/1"))
+    error(client.put("/api/floorplans/1", json={**floor, "edit_grid_cm": 201}), 422, "INVALID_GEOMETRY")
+    error(client.post("/api/furniture/import", json={"floorPlanId": 1, "plan_revision": 1, "furniture": [{}] * 201}),
+          422, "INVALID_GEOMETRY")
+    error(client.post("/api/demo/env-context", json={"outdoor_temp": 61}), 422, "VALIDATION_ERROR")
+    error(client.post("/api/scenes", json={"name": "延迟过长", "actions_config": [
+        {"deviceId": LAMP, "capability": "power", "value": True, "delay_ms": 300_001},
+    ]}), 422, "VALIDATION_ERROR")
+
+    endpoint = "/api/furniture-types"
+    template = {"type_code": "test-chair", "display_name": "测试椅", "category": "furniture",
+                "default_w_cm": 40, "default_h_cm": 40}
+    for url in ("javascript:alert(1)", "/models/../chair.glb", "/models/%2e%2e/chair.glb", "http://example.test/chair.glb"):
+        error(client.post(endpoint, json={**template, "model_url": url}), 422, "VALIDATION_ERROR")
+    created = expect(client.post(endpoint, json={**template, "model_url": "/models/chair.glb"}), 201)
+    assert created["model_url"] == "/models/chair.glb"
+    remote = "https://example.test/chair.gltf"
+    updated = expect(client.put(f"{endpoint}/test-chair", json={**template, "model_url": remote}))
+    assert updated["model_url"] == remote
+    assert next(item for item in expect(client.get(endpoint)) if item["type_code"] == "test-chair") == updated
+
+
+def test_unexpected_http_and_background_errors_are_isolated(database_url, monkeypatch, caplog):
+    app = create_app(database_url)
+    demo = app.state.demo
+    due, sample, tick = demo.automation.due_scenes, demo.automation.sample_and_evaluate, demo.robots.tick
+    calls = {"command_loop": 0, "environment_loop": 0, "robot_loop": 0}
+
+    def fail_once(callback, worker, fail_on=1):
+        def invoke():
+            calls[worker] += 1
+            if calls[worker] == fail_on:
+                raise RuntimeError("内部测试异常")
+            callback()
+        return invoke
+
+    def fail_request(_role):
+        raise RuntimeError("内部测试异常")
+
+    monkeypatch.setattr(demo.automation, "due_scenes", fail_once(due, "command_loop"))
+    monkeypatch.setattr(demo.automation, "sample_and_evaluate", fail_once(sample, "environment_loop", fail_on=2))
+    monkeypatch.setattr(demo.robots, "tick", fail_once(tick, "robot_loop"))
+    monkeypatch.setattr(demo, "get_state_snapshot", fail_request)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        login(client)
+        assert expect(client.get("/api/state/snapshot"), 500) == {"error": {
+            "code": "INTERNAL_ERROR", "message": "服务器内部错误，请稍后重试。", "details": {},
+        }}
+        expect(command(client, LAMP, "power", True, "worker-recovery"), 202)
+        assert result(client, "worker-recovery")["status"] == "success"
+        wait_for(lambda: calls["robot_loop"] >= 2 and calls["environment_loop"] >= 3)
+        assert all(worker in caplog.text for worker in calls)
+        assert expect(client.get("/api/health")) == {"status": "ok"}
 
 
 def change_sensor(client, sensor_id, **changes):
@@ -412,6 +643,7 @@ def test_e2_open_closed_doors_path_contract_and_active_map_lock(client):
 
 def test_e2_low_battery_returns_charges_and_unlocks(database_url):
     with TestClient(create_app(database_url, low_battery=100)) as client:
+        login(client)
         plan = expect(new_plan(client), 201)
         cursor = expect(client.get("/api/state/snapshot"))["seq"]
         seen = []
@@ -438,7 +670,7 @@ def test_e2_low_battery_returns_charges_and_unlocks(database_url):
 def test_e2_complete_coverage_then_manual_recall(client):
     expect(client.post("/api/demo/reset", json={"preset": "blank"}))
     plan = expect(client.post("/api/floorplans", json={
-        "name": "小户型全覆盖", "width_cm": 120, "height_cm": 80,
+        "name": "小户型全覆盖", "width_cm": 120, "height_cm": 100,
         "rooms": [{"id": -1, "name": "客厅", "polygon": [
             {"x_cm": 0, "y_cm": 0}, {"x_cm": 120, "y_cm": 0},
             {"x_cm": 120, "y_cm": 80}, {"x_cm": 0, "y_cm": 80},
@@ -475,8 +707,26 @@ def test_e2_complete_coverage_then_manual_recall(client):
     assert len(latest_track()["cleanedCells"]) < 6
 
 
+def test_robot_return_without_remaining_path_fails_and_unlocks(client):
+    task = expect(new_plan(client), 201)
+    task_id = task["taskId"]
+    expect(client.post(f"{ROBOT}/tasks", json={"taskId": task_id, "plan_revision": 1}), 202)
+
+    def pose():
+        return expect(client.get(f"{ROBOT}/trajectory", params={"taskId": task_id}))["pose"]
+
+    wait_for(lambda: pose()["stepIndex"] >= 1)
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        stored = repo.get("robot_task", task_id)
+        repo.update("robot_task", task_id, status="returning", plan={**stored["plan"], "remainingReturn": []})
+    wait_for(lambda: pose()["state"] == "failed")
+    floor = expect(client.get("/api/floorplans/1"))
+    assert expect(client.put("/api/floorplans/1", json=floor))["plan_revision"] == 2
+
+
 def test_stream_retention_and_interrupted_work_recovery(database_url):
     with TestClient(create_app(database_url, event_limit=4)) as client:
+        login(client)
         device = expect(client.get(f"/api/devices/{LAMP}"))
         expect(client.put(f"/api/devices/{LAMP}", json={
             "name": device["name"], "furnitureId": device["furnitureId"], "fault": "timeout",
@@ -491,6 +741,7 @@ def test_stream_retention_and_interrupted_work_recovery(database_url):
         assert expect(client.get("/api/commands/pending-before-restart"))["status"] == "accepted"
         cursor = expect(client.get("/api/state/snapshot"))["seq"]
     with TestClient(create_app(database_url)) as client:
+        login(client)
         assert result(client, "pending-before-restart")["status"] == "timeout"
         assert expect(client.get(f"{ROBOT}/trajectory"))["pose"]["state"] == "failed"
         snapshot = expect(client.get("/api/state/snapshot"))

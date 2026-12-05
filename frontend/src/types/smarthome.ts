@@ -1,6 +1,40 @@
 export type Role = 'admin' | 'member' | 'guest'
 export type Season = 'summer' | 'winter' | 'spring_autumn'
+export type TimeOfDay = 'morning' | 'afternoon' | 'sunset' | 'night'
 export type CapabilityDataType = 'boolean' | 'integer' | 'number' | 'enum'
+
+export interface UserProfile {
+  username: string
+  displayName: string
+  role: Role
+}
+
+export interface AuthSession {
+  token: string
+  role: Role
+  expiresAt: string
+  user: UserProfile
+}
+
+export interface SystemLogItem {
+  id: number
+  created_at: string
+  category: string
+  level: string
+  actor: string
+  role: string
+  action: string
+  target: string
+  detail: string
+  status: string
+}
+
+export interface SystemLogFilters {
+  category?: string
+  level?: string
+  q?: string
+  limit?: number
+}
 
 export interface Point {
   x_cm: number
@@ -84,6 +118,7 @@ export interface DeviceType {
   display_name: string
   category: string
   icon_url: string | null
+  model_url?: string | null
   default_w_cm: number
   default_h_cm: number
   capabilities: CapabilitySpec[]

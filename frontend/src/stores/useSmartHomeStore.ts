@@ -1,6 +1,6 @@
 import { create } from 'zustand'
-import { ApiError, api, openStateSocket, setApiRole } from '../api/client'
-import { findFurniturePosition } from '../features/floorplan/furnitureGeometry'
+import { ApiError, api, openStateSocket, setAuthToken, setUnauthorizedHandler } from '../api/client'
+import { findFurniturePosition, findFurnitureRoom, furnitureBounds } from '../features/floorplan/furnitureGeometry'
 import { sceneKeyFor, type SceneKey } from '../utils/sceneShortcuts'
 import { isSoundEnabled, playDoorSound, playRobotStart, playSceneChord, playToggleSound, setSoundEnabled } from '../utils/sound'
 import { CAP_LABELS, formatCapabilityValue } from '../utils/labels'
@@ -12,6 +12,7 @@ import type {
   EnvSample,
   FloorPlanSnapshot,
   PlacedFurniture,
+  Point,
   RobotPlanResponse,
   RobotPose,
   RobotTrack,
@@ -20,6 +21,10 @@ import type {
   SceneRun,
   Season,
   StateLogItem,
+  SystemLogFilters,
+  SystemLogItem,
+  TimeOfDay,
+  UserProfile,
   WsEvent,
 } from '../types/smarthome'
 
@@ -31,6 +36,17 @@ export interface ToastMsg {
 
 interface SmartHomeState {
   role: Role
+  authStatus: 'checking' | 'authenticated' | 'unauthenticated'
+  currentUser: UserProfile | null
+  authError: string | null
+  authLoading: boolean
+  timeOfDay: TimeOfDay
+  followRobot: boolean
+  logsOpen: boolean
+  systemLogs: SystemLogItem[]
+  logsLoading: boolean
+  logsError: string | null
+  planSaving: boolean
   soundOn: boolean
   lastSceneKey: SceneKey | null
   robotStarting: boolean
@@ -70,7 +86,14 @@ interface SmartHomeState {
   pushToast: (tone: ToastMsg['tone'], text: string) => void
   dismissToast: (id: string) => void
   toggleSound: () => void
-  setRole: (role: Role) => Promise<void>
+  checkSession: () => Promise<void>
+  login: (username: string, password: string) => Promise<void>
+  logout: () => Promise<void>
+  setTimeOfDay: (time: TimeOfDay) => void
+  setFollowRobot: (follow: boolean) => void
+  setLogsOpen: (open: boolean) => void
+  loadSystemLogs: (filters?: SystemLogFilters) => Promise<void>
+  exportSystemLogsJson: () => Promise<void>
   setMode: (mode: 'monitor' | 'edit') => void
   setRightTab: (tab: SmartHomeState['rightTab']) => void
   setShowRobotOverlay: (show: boolean) => void
@@ -86,9 +109,9 @@ interface SmartHomeState {
   updateDraftFurniture: (id: number, patch: Partial<PlacedFurniture>) => void
   undoDraft: () => void
   toggleOpening: (openingId: string) => Promise<void>
-  saveDraftFloorplan: () => Promise<void>
-  discardDraft: () => void
-  addItemToRoom: (typeCode: string, roomId: number) => Promise<void>
+  saveDraftFloorplan: () => Promise<boolean>
+  finishEditing: (save: boolean) => Promise<void>
+  addItemToRoom: (typeCode: string, roomId: number, dropPos?: Point) => Promise<void>
   removeFurniture: (itemId: number) => Promise<void>
   createBlankRoomIfEmpty: () => Promise<void>
 
@@ -120,70 +143,13 @@ interface SmartHomeState {
 let socketRef: WebSocket | null = null
 let reconnectTimer: number | null = null
 
-function clonePlan(plan: FloorPlanSnapshot | null): FloorPlanSnapshot | null {
-  return plan ? JSON.parse(JSON.stringify(plan)) : null
-}
-
 function getErrorMsg(err: unknown): string {
   if (err instanceof ApiError && /[\u4e00-\u9fff]/.test(err.message)) return err.message
   return '操作失败，请稍后重试'
 }
 
-export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
-  let connectionId = 0
-  let roleRequest = 0
-  let roleLogin = Promise.resolve()
-  let socketRole: Role | null = null
-  let bootstrapPromise: Promise<void> | null = null
-  let pollTimer: number | null = null
-
-  const retireSocket = () => {
-    const id = ++connectionId
-    if (reconnectTimer !== null) {
-      window.clearTimeout(reconnectTimer)
-      reconnectTimer = null
-    }
-    socketRef?.close()
-    socketRef = null
-    return id
-  }
-
-  const connectSocket = (afterSeq: number) => {
-    const id = retireSocket()
-    set({ wsStatus: 'connecting' })
-    socketRef = openStateSocket(
-      afterSeq,
-      (event) => {
-        if (id === connectionId) get().applyWsEvent(event)
-      },
-      (code) => {
-        if (id !== connectionId) return
-        set({ wsStatus: 'reconnecting' })
-        reconnectTimer = window.setTimeout(async () => {
-          reconnectTimer = null
-          try {
-            const snap = await api.getStateSnapshot()
-            if (id !== connectionId) return
-            const devices = { ...get().devices }
-            for (const device of snap.devices) devices[device.deviceId] = { ...devices[device.deviceId], ...device }
-            const envSamples = Object.fromEntries(snap.envSamples.map((sample) => [sample.sensorId, sample]))
-            const robotTracks = Object.fromEntries(snap.robotTracks.map((track) => [track.pose.robotId, track]))
-            set({ seq: snap.seq, devices, envSamples, robotTracks })
-            connectSocket(snap.seq)
-          } catch {
-            if (id === connectionId) connectSocket(get().seq)
-          }
-        }, code === 4409 ? 300 : 1800)
-      },
-      () => {
-        if (id === connectionId) set({ wsStatus: 'connected' })
-      },
-    )
-  }
-
+function emptyWorkspace() {
   return {
-    role: 'admin',
-    soundOn: isSoundEnabled(),
     lastSceneKey: null,
     robotStarting: false,
     mode: 'monitor',
@@ -217,6 +183,134 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     filterRoomId: null,
     searchQuery: '',
     toasts: [],
+    timeOfDay: 'afternoon',
+    followRobot: false,
+    logsOpen: false,
+    systemLogs: [],
+    logsLoading: false,
+    logsError: null,
+    planSaving: false,
+  } satisfies Partial<SmartHomeState>
+}
+
+function downloadJson(data: object, filename: string) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
+  let connectionId = 0
+  let sessionVersion = 0
+  let logRequest = 0
+  let bootstrapPromise: Promise<void> | null = null
+  let pollTimer: number | null = null
+
+  const retireSocket = () => {
+    const id = ++connectionId
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    socketRef?.close()
+    socketRef = null
+    return id
+  }
+
+  const resetWorkspace = () => {
+    ++sessionVersion
+    retireSocket()
+    bootstrapPromise = null
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer)
+      pollTimer = null
+    }
+  }
+
+  const expireSession = (authError: string | null = null) => {
+    resetWorkspace()
+    set({
+      ...emptyWorkspace(), authStatus: 'unauthenticated', currentUser: null, role: 'guest',
+      authLoading: false, authError,
+    })
+  }
+
+  setUnauthorizedHandler(() => expireSession())
+
+  const savePlan = async (plan: FloorPlanSnapshot, version: number) => {
+    const saved = await api.saveFloorplan(plan)
+    if (version !== sessionVersion) return false
+    set({ floorplan: saved, draftPlan: saved, draftHistory: [], dirty: false, robotPlan: null })
+    return true
+  }
+
+  const runPlanMutation = async (action: (version: number) => Promise<boolean | void>) => {
+    if (get().planSaving || get().authStatus !== 'authenticated') return false
+    const version = sessionVersion
+    set({ planSaving: true })
+    try {
+      const result = await action(version)
+      return version === sessionVersion && result !== false
+    } catch (err) {
+      if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
+      return false
+    } finally {
+      if (version === sessionVersion) set({ planSaving: false })
+    }
+  }
+
+  const connectSocket = (afterSeq: number) => {
+    const id = retireSocket()
+    set({ wsStatus: 'connecting' })
+    socketRef = openStateSocket(
+      afterSeq,
+      (event) => {
+        if (id === connectionId) get().applyWsEvent(event)
+      },
+      (code) => {
+        if (id !== connectionId) return
+        if (code === 4401) {
+          setAuthToken(null)
+          expireSession()
+          return
+        }
+        set({ wsStatus: 'reconnecting' })
+        reconnectTimer = window.setTimeout(async () => {
+          reconnectTimer = null
+          try {
+            const snap = await api.getStateSnapshot()
+            if (id !== connectionId) return
+            const devices = { ...get().devices }
+            for (const device of snap.devices) devices[device.deviceId] = { ...devices[device.deviceId], ...device }
+            const envSamples = Object.fromEntries(snap.envSamples.map((sample) => [sample.sensorId, sample]))
+            const robotTracks = Object.fromEntries(snap.robotTracks.map((track) => [track.pose.robotId, track]))
+            const followRobot = get().followRobot && snap.robotTracks.some(({ pose }) =>
+              pose.state === 'cleaning' || pose.state === 'returning',
+            )
+            set({ seq: snap.seq, devices, envSamples, robotTracks, followRobot })
+            connectSocket(snap.seq)
+          } catch {
+            if (id === connectionId) connectSocket(get().seq)
+          }
+        }, code === 4409 ? 300 : 1800)
+      },
+      () => {
+        if (id === connectionId) set({ wsStatus: 'connected' })
+      },
+    )
+  }
+
+  return {
+    ...emptyWorkspace(),
+    role: 'guest',
+    authStatus: 'checking',
+    currentUser: null,
+    authError: null,
+    authLoading: false,
+    soundOn: isSoundEnabled(),
 
     pushToast: (tone, text) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -233,23 +327,97 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (soundOn) playToggleSound(true)
     },
 
-    setRole: async (role) => {
-      ++roleRequest
-      retireSocket()
-      bootstrapPromise = null
-      setApiRole(role)
-      set({
-        role, mode: 'monitor', rightTab: 'inspector', loading: true, wsStatus: 'connecting',
-        floorplan: null, draftPlan: null, draftHistory: [], dirty: false, devices: {},
-        robotPlan: null, robotTracks: {}, robotStarting: false, envSamples: {}, envRules: [], envLogs: [],
-        scenes: [], sceneRuns: [], stateLogs: [], lastSceneKey: null, filterRoomId: null,
-        selectedDeviceId: null, selectedFurnitureId: null, toasts: [],
-      })
-      socketRole = null
-      const request = roleRequest
-      await get().bootstrap()
-      if (request === roleRequest && socketRole === role) {
-        get().pushToast('info', `已切换角色：${role === 'admin' ? '家庭管理员' : role === 'member' ? '普通家庭成员' : '访客（仅公共区受限）'}`)
+    checkSession: async () => {
+      if (get().authStatus !== 'checking' || get().authLoading) return
+      const version = sessionVersion
+      set({ authLoading: true })
+      try {
+        const session = await api.me()
+        if (version !== sessionVersion) return
+        set({ authStatus: 'authenticated', currentUser: session.user, role: session.role, authLoading: false })
+        await get().bootstrap()
+      } catch {
+        if (version !== sessionVersion) return
+        set({
+          authStatus: 'unauthenticated', currentUser: null, authLoading: false,
+          authError: '暂时连不上家庭服务，请稍后登录。',
+        })
+      }
+    },
+
+    login: async (username, password) => {
+      if (get().authStatus !== 'unauthenticated' || get().authLoading) return
+      set({ authLoading: true, authError: null })
+      try {
+        const session = await api.login(username, password)
+        setAuthToken(session.token)
+        resetWorkspace()
+        set({
+          ...emptyWorkspace(), authStatus: 'authenticated', currentUser: session.user, role: session.role,
+          authLoading: false, authError: null,
+        })
+        await get().bootstrap()
+      } catch (err) {
+        let authError = '暂时连不上家庭服务，请稍后重试。'
+        if (err instanceof ApiError) {
+          if (err.status === 401) authError = '用户名或密码不正确，请重试。'
+          if (err.status === 429) authError = '尝试次数过多，请稍后再登录。'
+        }
+        set({ authError, authLoading: false })
+      }
+    },
+
+    logout: async () => {
+      if (get().authStatus !== 'authenticated' || get().authLoading) return
+      resetWorkspace()
+      const version = sessionVersion
+      set({ authStatus: 'checking', authLoading: true })
+      let authError = null
+      try {
+        await api.logout()
+      } catch {
+        authError = '暂时连不上家庭服务，请稍后重试。'
+      }
+      if (version === sessionVersion) {
+        setAuthToken(null)
+        expireSession(authError)
+      }
+    },
+
+    setTimeOfDay: (timeOfDay) => set({ timeOfDay }),
+    setFollowRobot: (followRobot) => set({ followRobot }),
+
+    setLogsOpen: (logsOpen) => {
+      if (get().role === 'guest') return
+      ++logRequest
+      set({ logsOpen, systemLogs: [], logsLoading: logsOpen, logsError: null })
+    },
+
+    loadSystemLogs: async (filters) => {
+      if (!get().logsOpen || get().role === 'guest') return
+      const version = sessionVersion
+      const request = ++logRequest
+      set({ logsLoading: true, logsError: null })
+      try {
+        const systemLogs = await api.getSystemLogs(filters)
+        if (version === sessionVersion && request === logRequest) set({ systemLogs })
+      } catch {
+        if (version === sessionVersion && request === logRequest) {
+          set({ systemLogs: [], logsError: '暂时无法读取操作日志，请刷新重试' })
+        }
+      } finally {
+        if (version === sessionVersion && request === logRequest) set({ logsLoading: false })
+      }
+    },
+
+    exportSystemLogsJson: async () => {
+      if (get().role !== 'admin') return
+      const version = sessionVersion
+      try {
+        const data = await api.exportSystemLogs()
+        if (version === sessionVersion) downloadJson(data, 'aurahome-system-logs.json')
+      } catch (err) {
+        if (version === sessionVersion && get().logsOpen) set({ logsError: getErrorMsg(err) })
       }
     },
 
@@ -258,7 +426,11 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         get().pushToast('error', '仅家庭管理员可进入户型编辑模式')
         return
       }
-      if (mode === get().mode) return
+      if (mode === get().mode || get().planSaving) return
+      if (mode === 'monitor' && get().dirty) {
+        void get().finishEditing(true)
+        return
+      }
       if (mode === 'edit' && (get().robotStarting || Object.values(get().robotTracks).some(({ pose }) =>
         pose.plan_revision === get().floorplan?.plan_revision && ['cleaning', 'returning', 'charging'].includes(pose.state),
       ))) {
@@ -267,7 +439,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
       set((s) => ({
         mode,
-        draftPlan: clonePlan(s.floorplan),
+        draftPlan: s.floorplan,
         draftHistory: [],
         dirty: false,
       }))
@@ -298,20 +470,14 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     },
 
     bootstrap: () => {
+      if (get().authStatus !== 'authenticated' || get().authLoading) return Promise.resolve()
       if (bootstrapPromise) return bootstrapPromise
-      const request = roleRequest
+      const request = sessionVersion
       const { role } = get()
       const load = async () => {
         retireSocket()
         set({ loading: true, wsStatus: 'connecting' })
         try {
-          if (socketRole !== role) {
-            const login = roleLogin.then(() => api.login(role))
-            roleLogin = login.then(() => undefined, () => undefined)
-            await login
-            if (request !== roleRequest) return
-            socketRole = role
-          }
           const [plans, types, deviceList, snap, envLatest] = await Promise.all([
             api.getFloorplans(),
             api.getTypes(),
@@ -319,7 +485,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
             api.getStateSnapshot(),
             api.getEnvLatest(),
           ])
-          if (request !== roleRequest) return
+          if (request !== sessionVersion) return
           const floorplan = plans[0] ?? null
           const devices: Record<string, DeviceProjection> = {}
           for (const d of deviceList) devices[d.deviceId] = d
@@ -345,7 +511,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
             ])
           }
 
-          if (request !== roleRequest) return
+          if (request !== sessionVersion) return
           const firstDevice = Object.values(devices).find((d) => d.type_code === 'lamp') ?? Object.values(devices)[0]
           const selectedDeviceId = get().selectedDeviceId && devices[get().selectedDeviceId!]
             ? get().selectedDeviceId
@@ -354,7 +520,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
           set({
             floorplan,
-            draftPlan: clonePlan(floorplan),
+            draftPlan: floorplan,
             draftHistory: [],
             dirty: false,
             types,
@@ -387,21 +553,21 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
             }, 2500)
           }
         } catch (err) {
-          if (request !== roleRequest) return
+          if (request !== sessionVersion) return
           set({ loading: false, wsStatus: 'reconnecting' })
-          if (socketRole === role && get().floorplan) connectSocket(get().seq)
+          if (get().floorplan) connectSocket(get().seq)
           get().pushToast('error', getErrorMsg(err))
         }
       }
       bootstrapPromise = load().finally(() => {
-        if (request === roleRequest) bootstrapPromise = null
+        if (request === sessionVersion) bootstrapPromise = null
       })
       return bootstrapPromise
     },
 
     refreshLogsAndRuns: async () => {
-      if (get().role === 'guest') return
-      const request = roleRequest
+      if (get().authStatus !== 'authenticated' || get().authLoading || get().role === 'guest') return
+      const request = sessionVersion
       try {
         const [sceneRuns, envLogs, envRules, envLatest] = await Promise.all([
           api.getSceneRuns(),
@@ -409,7 +575,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           api.getEnvRules(),
           api.getEnvLatest(),
         ])
-        if (request !== roleRequest) return
+        if (request !== sessionVersion) return
         const envSamples: Record<string, EnvSample> = { ...get().envSamples }
         for (const s of envLatest.envSamples) envSamples[s.sensorId] = s
         set({
@@ -426,19 +592,19 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     },
 
     loadStateLogs: async (deviceId) => {
-      const request = roleRequest
+      const request = sessionVersion
       try {
         const logs = await api.getStateLogs(deviceId, 24)
-        if (request === roleRequest && get().selectedDeviceId === deviceId) set({ stateLogs: logs })
+        if (request === sessionVersion && get().selectedDeviceId === deviceId) set({ stateLogs: logs })
       } catch {
-        if (request === roleRequest && get().selectedDeviceId === deviceId) set({ stateLogs: [] })
+        if (request === sessionVersion && get().selectedDeviceId === deviceId) set({ stateLogs: [] })
       }
     },
 
     updateDraftFurniture: (id, patch) => {
       set((s) => {
         const draft = s.draftPlan
-        if (!draft) return s
+        if (s.mode !== 'edit' || !draft || s.planSaving) return s
         const current = draft.furniture.find((item) => item.id === id)
         if (!current || Object.entries(patch).every(([key, value]) => current[key as keyof PlacedFurniture] === value)) return s
         const furniture = draft.furniture.map((item) => item === current ? { ...item, ...patch } : item)
@@ -452,15 +618,15 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
     undoDraft: () => set((s) => {
       const previous = s.draftHistory.at(-1)
-      if (!previous) return s
+      if (!previous || s.planSaving) return s
       const draftHistory = s.draftHistory.slice(0, -1)
-      return { draftPlan: previous, draftHistory, dirty: draftHistory.length > 0 }
+      return { draftPlan: previous, draftHistory, dirty: previous !== s.floorplan }
     }),
 
     toggleOpening: async (openingId) => {
       const { mode, draftPlan, floorplan, role } = get()
       const base = mode === 'edit' ? draftPlan : floorplan
-      if (!base) return
+      if (!base || get().planSaving) return
       if (role !== 'admin') {
         get().pushToast('error', '仅家庭管理员可开合门洞')
         return
@@ -478,35 +644,27 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         }))
         return
       }
-      const request = roleRequest
-      try {
-        const saved = await api.saveFloorplan(next)
-        if (request !== roleRequest) return
-        set({ floorplan: saved, draftPlan: clonePlan(saved), draftHistory: [], dirty: false, robotPlan: null })
-        get().pushToast('success', `门洞已${isOpen ? '打开' : '关闭'}`)
-      } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
-      }
+      await runPlanMutation(async (version) => {
+        if (await savePlan(next, version)) get().pushToast('success', isOpen ? '门已打开' : '门已关闭')
+      })
     },
 
-    saveDraftFloorplan: async () => {
-      const draft = get().draftPlan
-      if (!draft) return
-      const request = roleRequest
-      try {
-        const saved = await api.saveFloorplan(draft)
-        if (request !== roleRequest) return
-        set({ floorplan: saved, draftPlan: clonePlan(saved), draftHistory: [], dirty: false, robotPlan: null })
-        get().pushToast('success', '户型已保存')
-      } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
-      }
-    },
+    saveDraftFloorplan: () => runPlanMutation(async (version) => {
+      const { draftPlan, dirty } = get()
+      if (!dirty) return true
+      if (!await savePlan(draftPlan!, version)) return false
+      get().pushToast('success', '房间布置已保存')
+      return true
+    }),
 
-    discardDraft: () => set((s) => ({ draftPlan: clonePlan(s.floorplan), draftHistory: [], dirty: false })),
+    finishEditing: async (save) => {
+      if (get().mode !== 'edit' || get().planSaving) return
+      if (save && get().dirty && !await get().saveDraftFloorplan()) return
+      set((state) => ({ mode: 'monitor', draftPlan: state.floorplan, draftHistory: [], dirty: false }))
+    },
 
     createBlankRoomIfEmpty: async () => {
-      try {
+      await runPlanMutation(async (version) => {
         const created = await api.createFloorplan({
           name: '新建空白演练户型',
           width_cm: 800,
@@ -535,70 +693,93 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           furniture: [],
           dock: { id: 'dock-01', x_cm: 60, y_cm: 60, rot_deg: 0 },
         })
-        set({ floorplan: created, draftPlan: clonePlan(created), draftHistory: [], dirty: false, mode: 'edit' })
-        get().pushToast('success', '已快速建好空白房间，可直接从左侧拖放家具并绑定智能设备')
-      } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
-      }
+        if (version !== sessionVersion) return
+        set({ floorplan: created, draftPlan: created, draftHistory: [], dirty: false, mode: 'edit' })
+        get().pushToast('success', '房间已建好，可以开始摆家具了')
+      })
     },
 
-    addItemToRoom: async (typeCode, roomId) => {
-      const plan = get().floorplan
-      const tpl = get().types.find((t) => t.type_code === typeCode)
-      if (!plan || !tpl) return
-      const room = plan.rooms.find((r) => r.id === roomId)
-      if (!room) return
+    addItemToRoom: async (typeCode, roomId, dropPos) => {
+      await runPlanMutation(async (version) => {
+        const { mode, floorplan, draftPlan, dirty, types } = get()
+        if (!floorplan) return
+        const plan = mode === 'edit' ? draftPlan! : floorplan
+        const type = types.find((item) => item.type_code === typeCode)!
+        const room = plan.rooms.find((item) => item.id === roomId)!
+        const { default_w_cm: width, default_h_cm: height } = type
+        let position: Point | null = null
+        if (dropPos) {
+          const xs = room.polygon.map(({ x_cm }) => x_cm)
+          const ys = room.polygon.map(({ y_cm }) => y_cm)
+          const candidate = {
+            x_cm: Math.max(Math.min(...xs) + width / 2, Math.min(Math.max(...xs) - width / 2, dropPos.x_cm)),
+            y_cm: Math.max(Math.min(...ys) + height / 2, Math.min(Math.max(...ys) - height / 2, dropPos.y_cm)),
+          }
+          const footprint = furnitureBounds({ ...candidate, w_cm: width, h_cm: height, rot_deg: 0 })
+          if (findFurnitureRoom([room], footprint)) position = candidate
+        }
+        position ??= findFurniturePosition(room, plan.furniture, width, height, plan.dock)
+        if (!position) {
+          get().pushToast('error', `「${room.name}」没有足够空间放置${type.display_name}`)
+          return
+        }
+        if (mode === 'edit' && dirty && !await savePlan(plan, version)) return
 
-      const position = findFurniturePosition(room, plan.furniture, tpl.default_w_cm, tpl.default_h_cm, plan.dock)
-      if (!position) {
-        get().pushToast('error', `「${room.name}」没有足够空间放置${tpl.display_name}`)
-        return
-      }
-      const count = plan.furniture.filter((f) => f.type_code === typeCode).length + 1
-      const name = `${room.name}${tpl.display_name}${count > 1 ? ` ${count}` : ''}`
-
-      try {
+        const count = plan.furniture.filter((item) => item.type_code === typeCode).length + 1
+        const name = `${room.name}${type.display_name}${count > 1 ? ` ${count}` : ''}`
         const placed = await api.placeFurniture({
-          plan_revision: plan.plan_revision,
-          roomId: room.id,
+          plan_revision: get().floorplan!.plan_revision,
+          roomId,
           type_code: typeCode,
           name,
           ...position,
-          w_cm: tpl.default_w_cm,
-          h_cm: tpl.default_h_cm,
+          w_cm: width,
+          h_cm: height,
           rot_deg: 0,
-          blocks_robot: tpl.category === 'furniture',
+          blocks_robot: type.category === 'furniture',
         })
-        let createdDevId: string | null = null
-        if (tpl.capabilities.length > 0 && typeCode !== 'robot') {
-          const devId = `dev-${typeCode}-${Date.now().toString(36)}`
-          await api.createDevice({
-            deviceId: devId,
-            type_code: typeCode,
-            name,
-            furnitureId: placed.id,
-          })
-          createdDevId = devId
+        if (version !== sessionVersion) return
+
+        const { plan_revision, ...item } = placed
+        const saved = get().floorplan!
+        const next = { ...saved, plan_revision, furniture: [...saved.furniture, item] }
+        set({ floorplan: next, draftPlan: next, mode: 'edit', robotPlan: null })
+        let deviceId = item.deviceId
+        get().selectItem(item.id, deviceId)
+        try {
+          if (type.capabilities.length > 0 && deviceId === null) {
+            const device = await api.createDevice({
+              deviceId: `dev-${typeCode}-${placed.id}`,
+              type_code: typeCode,
+              name,
+              furnitureId: placed.id,
+            })
+            deviceId = device.deviceId
+          }
+        } finally {
+          if (version === sessionVersion) {
+            await get().bootstrap()
+            if (version === sessionVersion) get().selectItem(placed.id, deviceId)
+          }
         }
-        await get().bootstrap()
-        get().selectItem(placed.id, createdDevId)
-        get().pushToast('success', `已布放「${name}」${createdDevId ? '并自动绑定通用模拟设备' : ''}`)
-      } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
-      }
+        if (version === sessionVersion) get().pushToast('success', `已把「${type.display_name}」放入${room.name}`)
+      })
     },
 
     removeFurniture: async (itemId) => {
-      const plan = get().floorplan
-      if (!plan) return
-      try {
-        await api.deleteFurniture(itemId, plan.plan_revision)
-        set({ selectedFurnitureId: null, selectedDeviceId: null })
+      await runPlanMutation(async (version) => {
+        const { mode, floorplan, draftPlan, dirty } = get()
+        if (!floorplan) return
+        if (mode === 'edit' && dirty && !await savePlan(draftPlan!, version)) return
+        await api.deleteFurniture(itemId, get().floorplan!.plan_revision)
+        if (version !== sessionVersion) return
+        set({ robotPlan: null })
         await get().bootstrap()
-        get().pushToast('success', '家具与关联实例已移除')
-      } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
-      }
+        if (version === sessionVersion) {
+          get().selectItem(null, null)
+          get().pushToast('success', '已移除家具')
+        }
+      })
     },
 
     sendDeviceCommand: async (deviceId, capability, value) => {
@@ -616,40 +797,47 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     },
 
     releaseManualOverride: async (deviceId) => {
+      const version = sessionVersion
       try {
         const updated = await api.releaseOverride(deviceId)
+        if (version !== sessionVersion) return
         set((s) => ({ devices: { ...s.devices, [deviceId]: { ...s.devices[deviceId], ...updated } } }))
-        get().pushToast('success', '已提前解除手动接管，恢复环境自动策略')
+        get().pushToast('success', '设备已恢复自动调节')
       } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
+        if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
       }
     },
 
     registerDeviceType: async (body) => {
+      const version = sessionVersion
       try {
         await api.createType(body)
+        if (version !== sessionVersion) return
         const types = await api.getTypes()
+        if (version !== sessionVersion) return
         set({ types })
-        get().pushToast('success', `零代码扩展成功！已注册「${body.display_name}」，可直接从左侧家具库拖放控制`)
+        get().pushToast('success', `已添加「${body.display_name}」，现在可以把它放入房间`)
       } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
+        if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
         throw err
       }
     },
 
     triggerScene: async (sceneId) => {
       if (get().role === 'guest') return
-      const request = roleRequest
+      const request = sessionVersion
       playSceneChord()
       try {
         const run = await api.runScene(sceneId)
         const scene = get().scenes.find((s) => s.id === sceneId)
-        if (request !== roleRequest) return
+        if (request !== sessionVersion) return
+        const key = scene ? sceneKeyFor(scene) : null
         set((s) => ({
           sceneRuns: [run, ...s.sceneRuns],
-          lastSceneKey: scene ? sceneKeyFor(scene) : null,
+          lastSceneKey: key,
+          timeOfDay: key === 'sleep' ? 'night' : key === 'home' ? 'sunset' : s.timeOfDay,
         }))
-        get().pushToast('success', `已触发「${scene?.name ?? '场景'}」，正在按策略执行`)
+        get().pushToast('success', `已触发「${scene?.name ?? '场景'}」`)
         window.setTimeout(() => void get().refreshLogsAndRuns(), 800)
         window.setTimeout(() => void get().refreshLogsAndRuns(), 3600)
       } catch (err) {
@@ -658,28 +846,32 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     },
 
     updateEnvContext: async (patch) => {
+      const version = sessionVersion
       try {
         const res = await api.updateEnvContext(patch)
+        if (version !== sessionVersion) return
         const envSamples: Record<string, EnvSample> = { ...get().envSamples }
         for (const s of res.envSamples) envSamples[s.sensorId] = s
         set({ envSeason: res.season, envOutdoorTemp: res.outdoor_temp, envSamples })
         window.setTimeout(() => void get().refreshLogsAndRuns(), 400)
       } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
+        if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
       }
     },
 
     updateEnvRuleThreshold: async (rule, metric, value) => {
+      const version = sessionVersion
       try {
         const updated = await api.updateEnvRule({
           ...rule,
           condition_config: rule.condition_config.map((c) => (c.metric === metric ? { ...c, value } : c)),
         })
+        if (version !== sessionVersion) return
         set((s) => ({ envRules: s.envRules.map((r) => (r.id === updated.id ? updated : r)) }))
-        get().pushToast('success', `规则「${updated.name}」已热更新，下次采样即刻生效`)
+        get().pushToast('success', `规则「${updated.name}」已更新`)
         window.setTimeout(() => void get().refreshLogsAndRuns(), 1200)
       } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
+        if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
       }
     },
 
@@ -688,22 +880,26 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       const plan = get().floorplan
       const robot = Object.values(get().devices).find((d) => d.type_code === 'robot')
       if (!plan || !robot) {
-        get().pushToast('error', '当前户型未配置扫地机器人')
+        get().pushToast('error', '家里还没有扫地机器人')
         return
       }
-      const request = roleRequest
+      const request = sessionVersion
       try {
         const res = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId)
-        if (request !== roleRequest) return
+        if (request !== sessionVersion) return
         set({ robotPlan: res, rightTab: 'robot' })
-        get().pushToast('success', `路径规划完成，可达目标格 ${res.reachableTargetCellCount} 格`)
+        get().pushToast('success', `清扫路线已准备好`)
       } catch (err) {
         get().pushToast('error', getErrorMsg(err))
       }
     },
 
     startRobotClean: async (wholeHome = false) => {
-      if (get().role === 'guest' || get().robotStarting) return
+      if (get().role === 'guest' || get().robotStarting || get().planSaving) return
+      if (get().mode === 'edit') {
+        get().pushToast('info', '请先完成房间布置，再开始清扫')
+        return
+      }
       const { floorplan: plan, devices, robotTracks } = get()
       const robot = Object.values(devices).find((device) => device.type_code === 'robot')
       if (!plan || !robot) {
@@ -713,25 +909,27 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       const pose = robotTracks[robot.deviceId]?.pose
       if (pose?.plan_revision === plan.plan_revision && ['cleaning', 'returning', 'charging'].includes(pose.state)) return
 
-      const request = roleRequest
+      const request = sessionVersion
       set({ robotStarting: true })
       playRobotStart()
       try {
         let currentPlan = get().robotPlan
-        if (!currentPlan || currentPlan.floorPlanId !== plan.id || currentPlan.plan_revision !== plan.plan_revision
+        const usedTask = pose?.taskId !== undefined && pose.taskId === currentPlan?.taskId
+        if (!currentPlan || usedTask || currentPlan.floorPlanId !== plan.id || currentPlan.plan_revision !== plan.plan_revision
           || (wholeHome && currentPlan.targetRoomId !== null)) {
-          currentPlan = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, null)
-          if (request !== roleRequest) return
+          const targetRoomId = wholeHome ? null : currentPlan?.targetRoomId ?? null
+          currentPlan = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId)
+          if (request !== sessionVersion) return
           set({ robotPlan: currentPlan })
         }
         await api.startRobot(robot.deviceId, currentPlan.taskId, plan.plan_revision)
-        if (request !== roleRequest) return
+        if (request !== sessionVersion) return
         get().setMode('monitor')
-        get().pushToast('success', '扫地机器人已出发，清扫期间锁定户型编辑')
+        get().pushToast('success', '扫地机器人已出发')
       } catch (err) {
-        if (request === roleRequest) get().pushToast('error', getErrorMsg(err))
+        if (request === sessionVersion) get().pushToast('error', getErrorMsg(err))
       } finally {
-        if (request === roleRequest) set({ robotStarting: false })
+        if (request === sessionVersion) set({ robotStarting: false })
       }
     },
 
@@ -739,9 +937,12 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (get().role === 'guest') return
       const robot = Object.values(get().devices).find((d) => d.type_code === 'robot')
       if (!robot) return
+      const request = sessionVersion
       try {
         await api.stopRobot(robot.deviceId)
-        get().pushToast('info', '已终止清扫任务并解锁户型编辑')
+        if (request !== sessionVersion) return
+        set({ followRobot: false })
+        get().pushToast('info', '已停止清扫')
       } catch (err) {
         get().pushToast('error', getErrorMsg(err))
       }
@@ -753,21 +954,20 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (!robot) return
       try {
         await api.returnRobot(robot.deviceId)
-        get().pushToast('info', '已触发 A* 最短路径自动回充')
+        get().pushToast('info', '扫地机器人正在回充')
       } catch (err) {
         get().pushToast('error', getErrorMsg(err))
       }
     },
 
     resetDemoPreset: async (preset) => {
-      try {
+      await runPlanMutation(async (version) => {
         await api.resetDemo(preset)
-        set({ robotPlan: null, lastSceneKey: null, mode: preset === 'blank' ? 'edit' : 'monitor' })
+        if (version !== sessionVersion) return
+        set({ robotPlan: null, followRobot: false, lastSceneKey: null, mode: preset === 'blank' ? 'edit' : 'monitor' })
         await get().bootstrap()
-        get().pushToast('success', preset === 'full' ? '已重置为 110㎡ 三口之家完整演示环境' : '已切换为空白演练环境')
-      } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
-      }
+        if (version === sessionVersion) get().pushToast('success', preset === 'full' ? '已恢复完整演示' : '已切换到空白房间')
+      })
     },
 
     exportFloorplanJson: async () => {
@@ -775,13 +975,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (!plan) return
       try {
         const data = await api.exportFurniture(plan.id)
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `smarthome-furniture-v${data.plan_revision}.json`
-        a.click()
-        URL.revokeObjectURL(url)
+        downloadJson(data, `smarthome-furniture-v${data.plan_revision}.json`)
         get().pushToast('success', `已导出 ${data.furniture.length} 件物品 JSON`)
       } catch (err) {
         get().pushToast('error', getErrorMsg(err))
@@ -789,9 +983,9 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     },
 
     importFloorplanJson: async (raw) => {
-      const plan = get().floorplan
-      if (!plan) return
-      try {
+      await runPlanMutation(async (version) => {
+        const { floorplan, draftPlan, dirty } = get()
+        if (!floorplan) return
         const parsed = JSON.parse(raw)
         const items = (parsed.furniture ?? parsed).map((f: PlacedFurniture) => ({
           roomId: f.roomId,
@@ -804,16 +998,16 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           rot_deg: f.rot_deg ?? 0,
           blocks_robot: Boolean(f.blocks_robot),
         }))
+        if (dirty && !await savePlan(draftPlan!, version)) return
         await api.importFurniture({
-          floorPlanId: plan.id,
-          plan_revision: plan.plan_revision,
+          floorPlanId: floorplan.id,
+          plan_revision: get().floorplan!.plan_revision,
           furniture: items,
         })
+        if (version !== sessionVersion) return
         await get().bootstrap()
-        get().pushToast('success', `已导入 ${items.length} 件家居物品并持久化`)
-      } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
-      }
+        if (version === sessionVersion) get().pushToast('success', `已导入 ${items.length} 件家具`)
+      })
     },
 
     applyWsEvent: (ev) => {
@@ -865,6 +1059,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           }
           const trace = sameTask ? [...prev.trace, [pose.x, pose.y] as [number, number]] : [[pose.x, pose.y] as [number, number]]
           return {
+            followRobot: s.followRobot && (pose.state === 'cleaning' || pose.state === 'returning'),
             robotTracks: {
               ...s.robotTracks,
               [pose.robotId]: { pose, cleanedCells, trace },

@@ -75,6 +75,10 @@ function fitsPolygon(bounds: Bounds, edges: ReturnType<typeof polygonEdges>): bo
   return inside
 }
 
+export function findFurnitureRoom(rooms: Room[], bounds: Bounds) {
+  return rooms.find(({ polygon }) => fitsPolygon(bounds, polygonEdges(polygon)))
+}
+
 export function findRoomLabelBounds(room: Room, width: number, height: number, occupied: Bounds[]): Bounds | undefined {
   const left = Math.min(...room.polygon.map((point) => point.x_cm)) + 24
   const top = Math.min(...room.polygon.map((point) => point.y_cm)) + 24

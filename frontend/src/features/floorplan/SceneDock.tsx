@@ -1,27 +1,26 @@
 import { BrushCleaning, Footprints, Home, MoonStar, Route } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
+import { triggerP3RSparks, triggerP3RTransition } from '../../utils/p3rMotion'
+import { playP3RBladeTick } from '../../utils/sound'
 import { SCENE_NAMES } from '../../utils/sceneShortcuts'
 
 const SCENE_BUTTONS = [
-  { key: 'home', label: '回家', Icon: Home },
-  { key: 'away', label: '离家', Icon: Footprints },
-  { key: 'sleep', label: '睡眠', Icon: MoonStar },
+  { key: 'home', label: '回家', en: 'WELCOME HOME', Icon: Home },
+  { key: 'away', label: '离家', en: 'AWAY MODE', Icon: Footprints },
+  { key: 'sleep', label: '睡眠', en: 'SLEEP MODE', Icon: MoonStar },
 ] as const
 
-export function SceneDock({ hasOverlay, showOverlay }: { hasOverlay: boolean; showOverlay: boolean }) {
+export function SceneDock({ hasOverlay, showOverlay, robotRunning }: { hasOverlay: boolean; showOverlay: boolean; robotRunning: boolean }) {
   const {
-    role, scenes, lastSceneKey, floorplan, devices, robotTracks, robotStarting,
+    role, scenes, lastSceneKey, floorplan, devices, robotStarting,
     setShowRobotOverlay, triggerScene, startRobotClean, stopRobotClean, setRightTab,
   } = useSmartHomeStore()
   const robot = Object.values(devices).find((device) => device.type_code === 'robot')
-  const pose = robot && robotTracks[robot.deviceId]?.pose
-  const robotActive = pose?.floorPlanId === floorplan?.id && pose?.plan_revision === floorplan?.plan_revision
-    && (pose?.state === 'cleaning' || pose?.state === 'returning' || pose?.state === 'charging')
   if (role === 'guest') return null
 
   return (
     <nav className="scene-dock" aria-label="快捷控制">
-      {SCENE_BUTTONS.map(({ key, label, Icon }) => {
+      {SCENE_BUTTONS.map(({ key, label, en, Icon }) => {
         const scene = scenes.find((item) => item.enabled && item.name === SCENE_NAMES[key])
         return (
           <button
@@ -29,37 +28,49 @@ export function SceneDock({ hasOverlay, showOverlay }: { hasOverlay: boolean; sh
             type="button"
             aria-pressed={lastSceneKey === key}
             disabled={!scene}
-            onClick={() => {
-              if (scene) void triggerScene(scene.id)
+            onClick={(event) => {
+              if (!scene) return
+              triggerP3RSparks(event.clientX, event.clientY)
+              triggerP3RTransition('glass-shatter', en, label)
+              void triggerScene(scene.id)
             }}
           >
-            <Icon size={19} aria-hidden="true" />
+            <Icon size={18} aria-hidden="true" />
             {label}
           </button>
         )
       })}
       <button
         type="button"
-        aria-pressed={robotActive}
+        aria-pressed={robotRunning}
         disabled={!robot || !floorplan || robotStarting}
-        title={robotActive ? '停止清扫' : '启动全屋清扫'}
-        onClick={() => {
+        title={robotRunning ? '停止清扫' : '启动全屋清扫'}
+        onClick={(event) => {
+          triggerP3RSparks(event.clientX, event.clientY)
           setRightTab('robot')
-          if (robotActive) void stopRobotClean()
-          else void startRobotClean(true)
+          if (robotRunning) {
+            triggerP3RTransition('slash-ribbon', 'STOP SWEEP')
+            void stopRobotClean()
+          } else {
+            triggerP3RTransition('glass-shatter', 'CLEAN SWEEP', '全屋清扫')
+            void startRobotClean(true)
+          }
         }}
       >
-        <BrushCleaning size={19} aria-hidden="true" />
-        {robotStarting ? '启动中' : robotActive ? '停止' : '清扫'}
+        <BrushCleaning size={18} aria-hidden="true" />
+        {robotStarting ? '启动中' : robotRunning ? '停止' : '清扫'}
       </button>
       <button
         type="button"
         aria-pressed={showOverlay}
         disabled={!hasOverlay}
         title={hasOverlay ? '显示或隐藏清扫轨迹' : '规划或启动清扫后可查看轨迹'}
-        onClick={() => setShowRobotOverlay(!showOverlay)}
+        onClick={() => {
+          playP3RBladeTick()
+          setShowRobotOverlay(!showOverlay)
+        }}
       >
-        <Route size={19} aria-hidden="true" />
+        <Route size={18} aria-hidden="true" />
         轨迹
       </button>
     </nav>

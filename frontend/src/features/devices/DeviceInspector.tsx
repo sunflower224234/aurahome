@@ -5,6 +5,7 @@ import { RangeSlider } from './RangeSlider'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { CapabilitySpec } from '../../types/smarthome'
 import { CAP_LABELS, formatCapabilityValue } from '../../utils/labels'
+import { useNow } from '../../utils/useNow'
 
 const chartTime = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -40,7 +41,7 @@ function NumberField({
       onKeyDown={(e) => {
         if (e.key === 'Enter') e.currentTarget.blur()
       }}
-      className="w-full rounded-sm bg-transparent font-semibold text-(--text-primary)"
+      className="w-full bg-transparent font-semibold text-(--text-primary) outline-none"
     />
   )
 }
@@ -63,8 +64,8 @@ function CapabilityRange({ label, spec, value, min, max, step, disabled, onCommi
   return (
     <div className="space-y-1 py-2">
       <div className="flex items-baseline justify-between gap-2">
-        <label htmlFor={inputId} className="text-[13px] font-medium">{label}</label>
-        <output htmlFor={inputId} className="text-xl leading-tight font-semibold tabular-nums tracking-tight">
+        <label htmlFor={inputId} className="text-[13px] font-medium text-(--text-secondary)">{label}</label>
+        <output htmlFor={inputId} className="p3-metric-readout">
           {formatCapabilityValue(spec.cap_key, shown, spec.unit)}
         </output>
       </div>
@@ -122,6 +123,7 @@ export function DeviceInspector() {
   const deviceType = types.find((t) => t.type_code === (device?.type_code ?? furniture?.type_code)) ?? null
 
   const gradientId = useId()
+  const now = useNow()
   const canControl = role !== 'guest' || deviceType?.category === 'lighting'
   const chartData = useMemo(() => {
     const numericLogs = stateLogs.filter((l) => typeof l.value === 'number')
@@ -139,17 +141,16 @@ export function DeviceInspector() {
 
   if (!device && !furniture) {
     return (
-      <div className="flex h-full flex-col items-center justify-center p-6 text-center text-[13px] text-(--text-secondary)">
-        <div className="glass-medallion mb-3 grid size-10 place-items-center rounded-full">
-          <Sliders className="h-4 w-4 text-(--text-secondary)" />
+      <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center text-[13px] font-semibold text-(--text-secondary)">
+        <div className="glass-medallion grid size-11 place-items-center">
+          <Sliders className="h-4 w-4 text-(--accent-primary)" />
         </div>
-        在左侧列表或户型沙盘中点选任意家具或设备，即可在此查看属性、配置驱动控制与历史曲线。
+        <span>未选择设备</span>
       </div>
     )
   }
 
-  const nowIso = new Date().toISOString()
-  const isOverride = Boolean(device?.manual_override_until && device.manual_override_until > nowIso)
+  const isOverride = Boolean(device?.manual_override_until && Date.parse(device.manual_override_until) > now)
 
   const renderCapabilityControl = (spec: CapabilitySpec) => {
     if (!device) return null
@@ -160,7 +161,7 @@ export function DeviceInspector() {
       return (
         <div key={spec.cap_key} className="flex items-center justify-between py-2">
           <span className="text-[13px] text-(--text-secondary)">{label}</span>
-          <span className="font-mono text-[13px] font-semibold text-(--text-primary)">
+          <span className="text-[13px] font-bold tabular-nums text-(--text-primary)">
             {val === undefined ? '—' : formatCapabilityValue(spec.cap_key, val, spec.unit)}
           </span>
         </div>
@@ -171,7 +172,7 @@ export function DeviceInspector() {
       const checked = val === true
       return (
         <div key={spec.cap_key} className="flex items-center justify-between py-2">
-          <span className="text-[13px] font-medium text-(--text-primary)">{label}</span>
+          <span className="text-[13px] font-semibold text-(--text-primary)">{label}</span>
           <button
             type="button"
             onClick={() => void sendDeviceCommand(device.deviceId, spec.cap_key, !checked)}
@@ -181,7 +182,9 @@ export function DeviceInspector() {
             aria-label={label}
             aria-checked={checked}
           >
-            <span aria-hidden="true" />
+            <i className="device-switch-thumb" aria-hidden="true" />
+            <span className="device-switch-on" aria-hidden="true">ON</span>
+            <span className="device-switch-off" aria-hidden="true">OFF</span>
           </button>
         </div>
       )
@@ -195,7 +198,7 @@ export function DeviceInspector() {
       if (!range) {
         return (
           <div key={spec.cap_key} className="flex items-center justify-between gap-3 py-2 text-[13px]">
-            <span className="font-medium text-(--text-primary)">{label}</span>
+            <span className="font-semibold text-(--text-primary)">{label}</span>
             <div className="glass-well flex w-28 items-center gap-1 px-2 py-1">
               <NumberField key={device.deviceId} label={label} value={numVal} step={step} onCommit={setValue} />
               {spec.unit && <span className="text-(--text-secondary)">{spec.unit}</span>}
@@ -221,8 +224,8 @@ export function DeviceInspector() {
     if (spec.data_type === 'enum' && Array.isArray(spec.range_or_enum)) {
       return (
         <div key={spec.cap_key} className="space-y-2 py-2">
-          <span className="text-[13px] font-medium text-(--text-primary)">{label}</span>
-          <div className="flex flex-wrap gap-1">
+          <span className="text-[13px] font-semibold text-(--text-primary)">{label}</span>
+          <div className="flex flex-wrap gap-1.5">
             {spec.range_or_enum.map((opt) => (
               <button
                 key={opt}
@@ -243,11 +246,10 @@ export function DeviceInspector() {
   }
 
   return (
-    <div className="flex min-h-full flex-col gap-4 p-4">
-      {/* 设备头部信息 */}
+    <div key={device?.deviceId ?? furniture?.id ?? 'none'} className="p3-cascade-root flex min-h-full flex-col gap-4 p-4">
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="truncate text-[16px] font-semibold text-(--text-primary)">
+          <h3 className="truncate text-[17px] font-bold tracking-tight text-(--text-primary)">
             {device?.name ?? furniture?.name}
           </h3>
           {device && (
@@ -256,23 +258,25 @@ export function DeviceInspector() {
             </span>
           )}
         </div>
-        <div className="text-[11px] text-(--text-secondary)" title={device?.deviceId}>
-          类型：{deviceType?.display_name ?? '家居设备'}
+        <div className="flex items-center gap-2 text-[11px] text-(--text-secondary)" title={device?.deviceId}>
+          <span>{deviceType?.display_name ?? '家具'}</span>
+          {device?.updatedAt && (
+            <>
+              <span>·</span>
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                <Clock className="h-3 w-3" />
+                {new Date(device.updatedAt).toLocaleTimeString('zh-CN')}
+              </span>
+            </>
+          )}
         </div>
-        {device?.updatedAt && (
-          <div className="flex items-center gap-1 text-[11px] text-(--text-secondary)">
-            <Clock className="h-3 w-3" />
-            最近同步：{new Date(device.updatedAt).toLocaleTimeString('zh-CN')}
-          </div>
-        )}
       </div>
 
-      {/* 手动接管状态提醒 */}
       {device && isOverride && (
         <div className="override-banner">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 font-semibold">
             <ShieldAlert className="h-4 w-4 shrink-0 text-(--warning)" />
-            <span>手动接管中，自动规则暂时让位</span>
+            <span>手动接管</span>
           </div>
           <button
             type="button"
@@ -285,97 +289,93 @@ export function DeviceInspector() {
         </div>
       )}
 
-      {/* 配置驱动动态控件区（核心亮点：零硬编码） */}
       {device && deviceType && deviceType.capabilities.length > 0 && (
         <div className="space-y-1">
           {deviceType.capabilities.map(renderCapabilityControl)}
         </div>
       )}
 
-      {/* 空间几何信息（编辑模式可直接微调坐标） */}
       {furniture && (
-        <div className="space-y-2">
-          <div className="text-[12px] font-medium text-(--text-secondary)">平面图世界坐标 (cm)</div>
-          <div className="grid grid-cols-3 gap-2 font-mono text-[12px]">
+        <details className="glass-disclosure" open={mode === 'edit'}>
+          <summary>位置与朝向</summary>
+          <div className="grid grid-cols-3 gap-2 text-[12px] tabular-nums">
             <div className="glass-well min-w-0 p-2">
-              <div className="text-[10px] text-(--text-secondary)">X</div>
+              <div className="text-[10px] text-(--text-secondary)">X (cm)</div>
               {mode === 'edit' ? (
                 <NumberField
                   key={furniture.id}
-                  label="X 坐标"
+                  label="X"
                   value={furniture.x_cm}
                   min={0}
                   max={plan?.width_cm}
                   onCommit={(x_cm) => updateDraftFurniture(furniture.id, { x_cm })}
                 />
               ) : (
-                <div className="font-semibold text-(--text-primary)">{Math.round(furniture.x_cm)}</div>
+                <div className="font-bold text-(--text-primary)">{Math.round(furniture.x_cm)}</div>
               )}
             </div>
             <div className="glass-well min-w-0 p-2">
-              <div className="text-[10px] text-(--text-secondary)">Y</div>
+              <div className="text-[10px] text-(--text-secondary)">Y (cm)</div>
               {mode === 'edit' ? (
                 <NumberField
                   key={furniture.id}
-                  label="Y 坐标"
+                  label="Y"
                   value={furniture.y_cm}
                   min={0}
                   max={plan?.height_cm}
                   onCommit={(y_cm) => updateDraftFurniture(furniture.id, { y_cm })}
                 />
               ) : (
-                <div className="font-semibold text-(--text-primary)">{Math.round(furniture.y_cm)}</div>
+                <div className="font-bold text-(--text-primary)">{Math.round(furniture.y_cm)}</div>
               )}
             </div>
             <div className="glass-well min-w-0 p-2">
-              <div className="text-[10px] text-(--text-secondary)">旋转角</div>
-              <div className="font-semibold text-(--text-primary)">{furniture.rot_deg}°</div>
+              <div className="text-[10px] text-(--text-secondary)">朝向</div>
+              <div className="font-bold text-(--text-primary)">{furniture.rot_deg}°</div>
             </div>
           </div>
-        </div>
+        </details>
       )}
 
-      {device && (
-        <section className="glass-card mt-auto space-y-2 p-3" aria-label="状态历史">
-          <h4 className="text-xs font-medium text-(--text-secondary)">
-            {chartData.length > 0 ? chartData[0].cap + '趋势' : '状态历史'}
-          </h4>
-          {chartData.length > 0 ? (
-            <div className="h-28 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData} margin={{ top: 6, right: 4, left: 4, bottom: 3 }}>
-                  <defs>
-                    <linearGradient id={gradientId} x1="0" x2="0" y1="0%" y2="100%">
-                      <stop offset="0%" stopColor="var(--accent-primary)" stopOpacity={0.29} />
-                      <stop offset="100%" stopColor="var(--accent-primary)" stopOpacity={0.015} />
-                    </linearGradient>
-                  </defs>
-                  <XAxis dataKey="time" hide />
-                  <YAxis hide domain={['auto', 'auto']} />
-                  <Tooltip
-                    cursor={{ stroke: 'var(--glass-chart-guide)' }}
-                    contentStyle={{
-                      background: 'var(--glass-lens-fill)', color: 'var(--text-primary)',
-                      borderRadius: 12, border: '1px solid var(--glass-lens-rim)',
-                      boxShadow: 'var(--glass-lens-shadow)', backdropFilter: 'var(--glass-lens-filter)', fontSize: 12,
-                    }}
-                    itemStyle={{ color: 'var(--text-primary)' }}
-                    isAnimationActive={false}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="value"
-                    name={chartData[0].cap}
-                    stroke="var(--accent-primary)"
-                    strokeWidth={2}
-                    fill={`url(#${gradientId})`}
-                    dot={chartData.length === 1}
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          ) : <p className="text-[11px] text-(--text-secondary)">设备产生数值记录后显示曲线</p>}
+      {device && chartData.length > 0 && (
+        <section className="glass-card mt-auto space-y-2 p-3" aria-label="趋势">
+          <h4 className="p3-section-title">{chartData[0].cap}</h4>
+          <div className="h-28 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 6, right: 4, left: 4, bottom: 3 }}>
+                <defs>
+                  <linearGradient id={gradientId} x1="0" x2="0" y1="0%" y2="100%">
+                    <stop offset="0%" stopColor="var(--p3-accent)" stopOpacity={0.36} />
+                    <stop offset="100%" stopColor="var(--p3-accent)" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <XAxis dataKey="time" hide />
+                <YAxis hide domain={['auto', 'auto']} />
+                <Tooltip
+                  cursor={{ stroke: 'var(--p3-accent)', strokeOpacity: 0.45 }}
+                  contentStyle={{
+                    background: 'var(--p3-surface-solid)',
+                    color: 'var(--text-primary)',
+                    borderRadius: 6,
+                    border: '1px solid var(--p3-accent)',
+                    fontSize: 12,
+                  }}
+                  itemStyle={{ color: 'var(--text-primary)' }}
+                  isAnimationActive={false}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="value"
+                  name={chartData[0].cap}
+                  stroke="var(--p3-accent)"
+                  strokeWidth={2.2}
+                  fill={`url(#${gradientId})`}
+                  dot={chartData.length === 1}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
         </section>
       )}
     </div>

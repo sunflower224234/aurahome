@@ -145,6 +145,7 @@ def seed_rules(repo: Repository) -> None:
 def reset_demo(repo: Repository, preset: str, *, invalidate: bool = True) -> None:
     if invalidate:
         repo.invalidate_stream()
+    # Accounts, sessions and audit logs belong to the household, independently of its demo preset.
     for table in (
         "command_log", "state_log", "env_sample", "env_log", "scene_run", "scene_rule",
         "robot_task", "device_instance", "furniture_instance", "room", "floor_plan",

@@ -182,7 +182,3 @@ class CommandControl:
         payload = command_payload(finished)
         repo.emit("command_result", device_id, payload, now)
         return payload
-
-    def recover(self, repo: Repository) -> None:
-        for command in repo.list("command_log", status="accepted"):
-            self.settle(repo, command, self.timeout(), timestamp())

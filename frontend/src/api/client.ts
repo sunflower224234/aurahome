@@ -1,4 +1,5 @@
 import type {
+  AuthSession,
   CommandResult,
   DeviceProjection,
   DeviceType,
@@ -7,12 +8,14 @@ import type {
   FloorPlanSnapshot,
   PlacedFurniture,
   RobotPlanResponse,
-  Role,
+  Room,
   RuleItem,
   SceneRun,
   Season,
   StateLogItem,
   StateSnapshot,
+  SystemLogFilters,
+  SystemLogItem,
   WsEvent,
 } from '../types/smarthome'
 
@@ -29,36 +32,65 @@ export class ApiError extends Error {
   }
 }
 
-let activeRole: Role = 'admin'
+const AUTH_TOKEN_KEY = 'aurahome_auth_token'
+const LOGIN_PATH = '/api/auth/login'
+let authVersion = 0
+let unauthorizedHandler: (() => void) | undefined
 
-export function setApiRole(role: Role) {
-  activeRole = role
+export function setAuthToken(token: string | null) {
+  ++authVersion
+  if (token === null) sessionStorage.removeItem(AUTH_TOKEN_KEY)
+  else sessionStorage.setItem(AUTH_TOKEN_KEY, token)
+}
+
+export function getAuthToken() {
+  return sessionStorage.getItem(AUTH_TOKEN_KEY)
+}
+
+export function setUnauthorizedHandler(fn: () => void) {
+  unauthorizedHandler = fn
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
-  headers.set('X-Demo-Role', activeRole)
+  const version = authVersion
+  const token = getAuthToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
-  const res = await fetch(path, { ...init, headers })
+  const res = await fetch(path, { ...init, headers, credentials: 'include' })
+  if (res.status === 401 && path !== LOGIN_PATH && version === authVersion) {
+    setAuthToken(null)
+    unauthorizedHandler?.()
+  }
   if (res.status === 204) {
     return undefined as T
   }
-  const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    const err = data?.error ?? {}
-    throw new ApiError(res.status, err.code ?? 'HTTP_ERROR', err.message ?? `请求失败 (${res.status})`, err.details ?? {})
+    const data = res.headers.get('content-type')?.includes('application/json') ? await res.json() : null
+    const err = data?.error
+    throw new ApiError(res.status, err?.code ?? 'HTTP_ERROR', err?.message ?? `请求失败 (${res.status})`, err?.details)
   }
-  return data as T
+  return res.json() as Promise<T>
 }
 
 export const api = {
-  login: (role: Role) =>
-    request<{ token: string; role: Role }>('/api/auth/login', {
+  me: () => request<Omit<AuthSession, 'token'> & { authenticated: true }>('/api/auth/me'),
+  login: (username: string, password: string) =>
+    request<AuthSession>(LOGIN_PATH, {
       method: 'POST',
-      body: JSON.stringify({ role }),
+      body: JSON.stringify({ username, password }),
     }),
+  logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
+  getSystemLogs: ({ category, level, q, limit = 100 }: SystemLogFilters = {}) => {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (category) params.set('category', category)
+    if (level) params.set('level', level)
+    if (q) params.set('q', q)
+    return request<SystemLogItem[]>(`/api/logs?${params}`)
+  },
+  exportSystemLogs: () => request<{ exportedAt: string; count: number; logs: SystemLogItem[] }>('/api/logs/export'),
   getFloorplans: () => request<FloorPlanSnapshot[]>('/api/floorplans'),
   getFloorplan: (id: number) => request<FloorPlanSnapshot>(`/api/floorplans/${id}`),
   saveFloorplan: (plan: FloorPlanSnapshot) =>
@@ -68,6 +100,11 @@ export const api = {
     }),
   createFloorplan: (body: Omit<FloorPlanSnapshot, 'id' | 'plan_revision'>) =>
     request<FloorPlanSnapshot>('/api/floorplans', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createRoom: (body: Omit<Room, 'id'> & { floorPlanId: number; plan_revision: number; is_public?: boolean }) =>
+    request<Room & { floorPlanId: number; plan_revision: number; is_public: boolean }>('/api/rooms', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -182,16 +219,12 @@ export function openStateSocket(
   onOpen: () => void,
 ): WebSocket {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const url = `${proto}//${window.location.host}/ws/state?afterSeq=${afterSeq}`
+  const token = getAuthToken()
+  const url = `${proto}//${window.location.host}/ws/state?afterSeq=${afterSeq}${token ? `&token=${encodeURIComponent(token)}` : ''}`
   const ws = new WebSocket(url)
   ws.onopen = onOpen
   ws.onmessage = (msg) => {
-    try {
-      const parsed = JSON.parse(msg.data) as WsEvent
-      onEvent(parsed)
-    } catch {
-      // ignore malformed frame
-    }
+    onEvent(JSON.parse(msg.data) as WsEvent)
   }
   ws.onclose = (ev) => onClose(ev.code)
   return ws

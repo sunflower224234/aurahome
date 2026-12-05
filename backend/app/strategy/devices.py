@@ -5,10 +5,11 @@ from datetime import datetime
 from ..control.commands import CommandControl, project_device, valid_value, validate_specs
 from ..control.errors import DemoError
 from ..data.repository import Repository, Row, Store, timestamp
+from .audit import record_log
 from .contracts import DeviceCreate, DevicePlacement, DeviceTypeInput
 from .errors import denied, require
 from .floorplans import ACTIVE
-from .permissions import authorize_device, device_room, may_see_device
+from .permissions import Actor, authorize_device, device_room, may_see_device
 
 
 class DeviceService:
@@ -30,8 +31,8 @@ class DeviceService:
             for spec in self.specs(repo, template["type_code"])
         ]}
 
-    def write_type(self, role: str, body: DeviceTypeInput, *, update: bool, path_code: str | None = None) -> Row:
-        if role != "admin":
+    def write_type(self, actor: Actor, body: DeviceTypeInput, *, update: bool, path_code: str | None = None) -> Row:
+        if actor.role != "admin":
             denied()
         code, specs = body.type_code, [spec.model_dump() for spec in body.capabilities]
         if path_code is not None and code != path_code:
@@ -68,6 +69,9 @@ class DeviceService:
                 template = repo.add("device_type", type_code=code, **fields)
             for spec in specs:
                 repo.add("capability_spec", type_code=code, **spec)
+            verb = "更新" if update else "新建"
+            record_log(repo, category="device", action="device_type_write", target=code,
+                       detail=f"{verb}设备类型「{body.display_name}」。", actor=actor.identity, role=actor.role)
             return self.type_payload(repo, template)
 
     @staticmethod
@@ -145,8 +149,8 @@ class DeviceService:
         if geometry and any(repo.list("robot_task", robot_id=device_id, status=status, limit=1) for status in ACTIVE):
             raise DemoError(409, "PLAN_LOCKED", "机器人任务正在运行。")
 
-    def create(self, role: str, body: DeviceCreate) -> Row:
-        if role != "admin":
+    def create(self, actor: Actor, body: DeviceCreate) -> Row:
+        if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
             if repo.get("device_instance", body.deviceId) is not None:
@@ -160,6 +164,8 @@ class DeviceService:
                 "device_id": body.deviceId, "type_code": body.type_code, "name": body.name,
                 "furniture_id": body.furnitureId, "room_id": body.roomId, "fault": body.fault,
             })
+            record_log(repo, category="device", action="device_create", target=body.deviceId,
+                       detail=f"新建设备「{body.name}」。", actor=actor.identity, role=actor.role)
             return self.payload(repo, device)
 
     def update(self, role: str, device_id: str, body: DevicePlacement) -> Row:
@@ -175,11 +181,11 @@ class DeviceService:
             })
             return self.payload(repo, device)
 
-    def delete(self, role: str, device_id: str) -> None:
-        if role != "admin":
+    def delete(self, actor: Actor, device_id: str) -> None:
+        if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
-            require(repo, "device_instance", device_id)
+            device = require(repo, "device_instance", device_id)
             self.check_device_write(repo, device_id)
             for rule in repo.list("scene_rule"):
                 if any(action["deviceId"] == device_id for action in rule["actions_config"]):
@@ -189,6 +195,8 @@ class DeviceService:
                     raise DemoError(409, "DEVICE_BUSY", "请等待场景动作结算。")
             repo.delete("device_instance", device_id=device_id)
             repo.invalidate_stream()
+            record_log(repo, category="device", action="device_delete", target=device_id,
+                       detail=f"删除设备「{device['name']}」。", actor=actor.identity, role=actor.role)
 
     def logs(
         self, role: str, device_id: str, capability: str | None, limit: int,

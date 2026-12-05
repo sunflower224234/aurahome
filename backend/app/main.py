@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import os
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from math import isfinite
 from pathlib import Path
@@ -7,6 +9,8 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.requests import Request
 from starlette.exceptions import HTTPException
 
 from .control.commands import CommandControl
@@ -16,6 +20,25 @@ from .control.telemetry import TelemetryControl
 from .data.repository import SqlStore
 from .presentation.routes import demo_error, http, http_error, request_error, ws
 from .strategy.demo import Demo
+
+
+async def supervise(worker: Callable[[], Awaitable[None]]) -> None:
+    while True:
+        try:
+            await worker()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception("后台任务 %s 执行失败，稍后重试。", worker.__name__)
+            await asyncio.sleep(0.25)
+        else:
+            return
+
+
+async def internal_error(_: Request, error: Exception) -> JSONResponse:
+    logging.error("请求处理失败。", exc_info=error)
+    return JSONResponse({"error": {"code": "INTERNAL_ERROR", "message": "服务器内部错误，请稍后重试。",
+                                   "details": {}}}, status_code=500)
 
 
 def create_app(
@@ -42,7 +65,7 @@ def create_app(
             demo.initialize()
             demo.automation.sample_and_evaluate()
             async with asyncio.TaskGroup() as group:
-                workers = [group.create_task(loop()) for loop in
+                workers = [group.create_task(supervise(loop)) for loop in
                            (demo.command_loop, demo.environment_loop, demo.robot_loop)]
                 try:
                     yield
@@ -50,7 +73,7 @@ def create_app(
                     for worker in workers:
                         worker.cancel()
         finally:
-            store.engine.dispose()
+            store.close()
 
     app = FastAPI(title="智能家居 Demo", version="1.0.0", lifespan=lifespan)
     app.state.demo = demo
@@ -63,6 +86,7 @@ def create_app(
     app.add_exception_handler(DemoError, demo_error)
     app.add_exception_handler(RequestValidationError, request_error)
     app.add_exception_handler(HTTPException, http_error)
+    app.add_exception_handler(Exception, internal_error)
     app.include_router(http)
     app.include_router(ws)
     return app
