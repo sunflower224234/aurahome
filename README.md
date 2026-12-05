@@ -1,6 +1,24 @@
 # AuraHome · 智能家居数字孪生系统
 
-> 基于严格单向五层架构的全栈智能家居数字孪生系统：融合 **Three.js 拟光追 PBR + GTAO 3D 互动微缩沙盘**、**Konva 2D 户型编辑器**、**Persona 3 Reload（P3R）风格四时段动态动效 UI**，以及完整的**账号认证、RBAC 权限隔离、系统审计日志、动态舒适温控与扫地机器人路径规划**。
+> 基于严格单向五层架构的全栈智能家居数字孪生系统：融合 **Three.js PBR + GTAO 3D 互动微缩沙盘**、**Konva 2D 户型编辑器**、**四时段全页面动态光影主题与动效界面**，以及完整的**账号认证、RBAC 权限隔离、系统审计日志、动态舒适温控与扫地机器人路径规划**。
+
+![AuraHome 3D 智能家居数字孪生主界面（午后主题）](docs/assets/preview-3d-overview.png)
+
+---
+
+## 界面实拍预览
+
+| 账号登录与四时段主题切换 | 3D 布置房间 · 晨光主题与家具托盘 |
+| :---: | :---: |
+| ![AuraHome 登录界面](docs/assets/preview-login.png) | ![3D 布置房间与晨光主题](docs/assets/preview-furnish-morning.png) |
+
+| 落日主题 · 全页暖暮光影联动 | 夜晚主题 · 暗夜氛围与室内灯光联动 |
+| :---: | :---: |
+| ![落日主题 3D 沙盘与全页换肤](docs/assets/preview-3d-sunset.png) | ![夜晚主题 3D 沙盘与室内照明](docs/assets/preview-3d-night.png) |
+
+| 统一系统审计日志抽屉（分类筛选、关键词检索与 JSON 导出） |
+| :---: |
+| ![统一系统审计日志抽屉](docs/assets/preview-logs.png) |
 
 ---
 
@@ -14,11 +32,11 @@
   - **全屋物理互动**：3D 铰链房门单击开合（实时联动扫地机通行路径）、客厅电视点击开关、地面灰尘粒子随扫地机清扫实时消失、扫地机跟随视角、选中设备弹出悬空快捷操作条。
   - **多视角与双视图切换**：提供 `全景 / 客厅 / 主卧 / 书房 / 顶视` 平滑飞镜预设，以及 `3D / 2D` 一键无缝切换。
 
-### 2. Persona 3 Reload（P3R）风格四时段动态 UI 与动效
-- **四时段全页面联动换肤**：支持 `晨光（MORNING）`、`午后（AFTERNOON）`、`落日（EVENING）`、`夜晚（DARK HOUR）` 实时切换；3D 房屋光影与整页 Canvas 动态水面焦散、漂浮碎晶、面板、控件及弹窗同步变换完整配色方案。
-- **非阻塞 P3R 动效引擎**：
-  - 时段与模式切换触发大圆弧水波扫屏转场；场景启动与登录进入触发多边形碎玻璃裂片转场；抽屉与保存触发斜切刀锋提示（全程 `pointer-events: none`，不阻断 3D 与界面操作）。
-  - 选中设备行弹出高对比白底绯红边斜切卡片；开关采用 P3R 风格机械斜体 `ON / OFF` 拨片；右侧面板切换同步触发底层巨字视差与卡片错峰入场。
+### 2. 四时段全页面动态光影主题与动效界面
+- **四时段全页面联动换肤**：支持 `晨光`、`午后`、`落日`、`夜晚` 实时切换；3D 房屋光影与整页 Canvas 动态水面波纹背景、漂浮几何碎晶、侧栏面板、浮标控件及原生弹窗同步切换完整配色方案。
+- **高对比动效与非阻塞转场**：
+  - 时段与工作模式切换触发大圆弧水波扫屏转场；场景启动与登录进入触发几何碎晶转场；日志抽屉与保存操作提供轻快斜切反馈（全程 `pointer-events: none`，不阻断 3D 与界面操作）。
+  - 选中设备行高亮弹出斜切卡片，开关采用机械斜体 `ON / OFF` 拨片，右侧面板切换同步触发底层水印视差与卡片错峰入场。
   - 内置零依赖 Web Audio 轻量触感音效开关，并完整支持 `prefers-reduced-motion` 降级。
 
 ### 3. 账号认证、RBAC 权限隔离与全链路审计日志
@@ -52,7 +70,7 @@
 
 ```mermaid
 flowchart LR
-    UI["展示层 Frontend<br/>React 19 · Three.js 3D · Konva 2D · P3R Motion · Zustand"] --> API["表现层 presentation<br/>FastAPI REST + WebSocket + Auth"]
+    UI["展示层 Frontend<br/>React 19 · Three.js 3D · Konva 2D · 动态主题引擎 · Zustand"] --> API["表现层 presentation<br/>FastAPI REST + WebSocket + Auth"]
     API --> STR["策略层 strategy<br/>认证/RBAC · 审计日志 · 温控仲裁 · 牛耕/A*规划"]
     STR --> CTL["控制层 control<br/>指令分发 · 遥测聚合 · 状态广播"]
     CTL --> DEV["设备层 device<br/>空调/灯光/窗帘/机器人仿真器"]
@@ -67,25 +85,25 @@ aurahome/
 ├── frontend/                     # React 19 + TypeScript + Vite 8 + Tailwind CSS 4
 │   ├── public/assets/            # 预烘焙 2.5D PBR 材质与家具精灵贴图
 │   └── src/
-│       ├── components/           # P3R 动态水面背景 (P3RBackdrop) 与转场幕引擎 (P3RTransitionStage)
-│       ├── features/auth/        # P3R 风格登录页与会话启动过渡 (LoginScreen)
+│       ├── components/           # 动态水面背景画布与非阻塞转场动效层
+│       ├── features/auth/        # 登录界面与会话启动过渡
 │       ├── features/floorplan3d/ # Three.js PBR+GTAO 沙盘、三级模型解析、门洞/家具拖拽交互
-│       ├── features/floorplan/   # Konva 2D 编辑器、家具托盘 (FurnishTray) 与场景快捷坞
+│       ├── features/floorplan/   # Konva 2D 编辑器、家具托盘与场景快捷坞
 │       ├── features/devices/     # 设备目录、属性控制与零代码设备类型弹窗
 │       ├── features/scenes/      # 场景、环境传感器模拟与扫地机器人控制面板
-│       ├── features/logs/        # 统一系统日志抽屉与导出 (SystemLogsDrawer)
+│       ├── features/logs/        # 统一系统日志抽屉与导出
 │       ├── stores/               # Zustand 统一状态管理、认证与 WebSocket 同步
-│       └── utils/                # P3R 动效事件总线、Web Audio 音效合成与中文标签映射
+│       └── utils/                # 转场事件总线、Web Audio 音效合成与中文标签映射
 ├── backend/                      # Python FastAPI 严格五层架构后端
 │   ├── app/
 │   │   ├── presentation/         # REST API、会话鉴权与 WebSocket 路由
-│   │   ├── strategy/             # 权限/认证、统一审计 (audit)、温控仲裁、户型与路径规划
+│   │   ├── strategy/             # 权限/认证、统一审计、温控仲裁、户型与路径规划
 │   │   ├── control/              # 设备指令控制、事件流广播与遥测
 │   │   ├── device/               # 设备仿真与扫地机器人运动仿真
 │   │   └── data/                 # 数据模型、仓储实现与演示数据初始化
 │   └── tests/test_demo_e2e.py    # 22 项端到端自动化验收测试
 ├── sql/schema.sql                # MySQL 8 兼容建表脚本（含用户、会话与审计日志表）
-├── docs/                         # 工程文档（可行性/需求/概要设计、JSON 契约、Word 与评审 PPT）
+├── docs/                         # 工程文档（可行性/需求/概要设计、JSON 契约、Word、演示截图与评审 PPT）
 ├── docker-compose.yml            # Docker Compose 一键编排
 ├── start.ps1 / start.sh          # Windows / Linux & macOS 一键启动脚本
 └── README.md
