@@ -7,6 +7,7 @@ import {
 import type { FloorTextureKey } from './sceneHelpers'
 import { deriveFloorRoughness } from './proceduralPbr'
 import type { ProceduralPbr } from './proceduralPbr'
+import { easeFold } from './origamiTransition3d'
 
 const EXTERIOR_HEIGHT = 1.62
 const PARTITION_HEIGHT = 1.52
@@ -292,8 +293,10 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
     depthWrite: false, envMapIntensity: 1.15,
   })
 
-  box(group, stone, width + 0.33, 0.176, depth + 0.33, center.x, -0.132, center.z, 0.045)
-  box(group, oak, width + 0.25, 0.044, depth + 0.25, center.x, -0.022, center.z, 0.016)
+  const plinthMeshes = [
+    box(group, stone, width + 0.33, 0.176, depth + 0.33, center.x, -0.132, center.z, 0.045),
+    box(group, oak, width + 0.25, 0.044, depth + 0.25, center.x, -0.022, center.z, 0.016),
+  ]
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(width + 10, depth + 10),
     new THREE.ShadowMaterial({ color: '#3e3930', opacity: 0.14, depthWrite: false }))
   shadow.rotation.x = -Math.PI / 2
@@ -302,6 +305,7 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
   group.add(shadow)
 
   const floorMaterials = new Map<FloorTextureKey, THREE.MeshPhysicalMaterial>()
+  const floorMeshes: THREE.Mesh[] = []
   const textureFor = createFloorTextureCache((key, loaded) => {
     const material = floorMaterials.get(key)!
     material.roughnessMap = deriveFloorRoughness(loaded, key)
@@ -322,10 +326,14 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
       }))
     }
-    solid(group, geometry, floorMaterials.get(key)!, 0, 0, 0).castShadow = false
+    const floorMesh = solid(group, geometry, floorMaterials.get(key)!, 0, 0, 0)
+    floorMesh.castShadow = false
+    floorMeshes.push(floorMesh)
   }
 
-  const walls: Array<(camera: THREE.Vector3, dt: number, elevation: number) => boolean> = []
+  const walls: Array<(camera: THREE.Vector3, dt: number, elevation: number, forceFull: boolean) => boolean> = []
+  const outerWallFolds: Array<{ group: THREE.Group; startAngle: number }> = []
+  const innerWallFolds: Array<{ group: THREE.Group; startAngle: number }> = []
   const wallHeights = new Map<string, number>()
   const doors = new Map<string, ReturnType<typeof buildDoor>>()
   const beams: Array<ReturnType<typeof addSunbeam>> = []
@@ -457,18 +465,21 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
     wallHeights.set(wall.id, fullHeight)
 
     if (normal) {
+      outerWallFolds.push({ group: wallGroup, startAngle: (alongNormal >= 0 ? 1 : -1) * (Math.PI / 2) })
       let height = fullHeight
-      walls.push((direction, dt, elevation) => {
+      walls.push((direction, dt, elevation, forceFull) => {
         const facing = (direction.x * normal.x + direction.z * normal.y)
           / Math.max(0.001, Math.hypot(direction.x, direction.z))
         const cut = THREE.MathUtils.smoothstep(facing, 0.025, 0.36)
-        const target = THREE.MathUtils.lerp(fullHeight, CUT_HEIGHT, Math.max(cut, elevation))
+        const target = forceFull ? fullHeight : THREE.MathUtils.lerp(fullHeight, CUT_HEIGHT, Math.max(cut, elevation))
         if (height === target) return false
         height = Math.abs(height - target) < 0.001 ? target : THREE.MathUtils.damp(height, target, 10, dt)
         wallHeights.set(wall.id, height)
         resize.forEach((update) => update(height))
         return true
       })
+    } else {
+      innerWallFolds.push({ group: wallGroup, startAngle: Math.PI / 2 })
     }
   }
 
@@ -477,15 +488,64 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
   const defaultSun = new THREE.Vector3(...afternoon.sunPosition)
   return {
     group, center, width, depth, wallHeights,
+    setFold(outerU: number, innerU: number, floorU: number) {
+      const applyWallList = (list: Array<{ group: THREE.Group; startAngle: number }>, progress: number) => {
+        const count = Math.max(1, list.length)
+        list.forEach(({ group: wg, startAngle }, idx) => {
+          const stagger = count > 1 ? (idx / (count - 1)) * 0.24 : 0
+          const localU = THREE.MathUtils.clamp((progress - stagger) / (1 - stagger), 0, 1)
+          if (localU <= 0.002) {
+            wg.visible = false
+            wg.rotation.x = startAngle * 0.62
+            wg.scale.set(1, 0.001, 1)
+            return
+          }
+          wg.visible = true
+          if (localU >= 0.999) {
+            wg.rotation.x = 0
+            wg.scale.set(1, 1, 1)
+          } else {
+            const ef = easeFold(localU)
+            // Fold cleanly while retracting height smoothly into the blueprint wall footprint (zero pop at localU -> 0)
+            wg.rotation.x = THREE.MathUtils.lerp(startAngle * 0.62, 0, ef)
+            const heightScale = Math.max(0.001, THREE.MathUtils.smoothstep(localU, 0.0, 0.48))
+            wg.scale.set(1, heightScale, 1)
+          }
+        })
+      }
+      applyWallList(outerWallFolds, outerU)
+      applyWallList(innerWallFolds, innerU)
+      const f = easeFold(floorU)
+      // Smooth architectural tracing-paper dissolve between white clay floor and cobalt blueprint grid underneath (zero 1-frame flash!)
+      const floorAlpha = THREE.MathUtils.clamp(f, 0, 1)
+      const floorOpaque = floorAlpha >= 0.995
+      const showFloor = floorAlpha > 0.004
+      for (const mat of floorMaterials.values()) {
+        mat.transparent = !floorOpaque
+        mat.opacity = floorOpaque ? 1 : floorAlpha
+        mat.depthWrite = floorAlpha > 0.72
+      }
+      for (const fm of floorMeshes) {
+        fm.visible = showFloor
+        fm.position.y = 0
+      }
+      const plinthTuck = THREE.MathUtils.smoothstep(floorU, 0.02, 0.55)
+      for (const pm of plinthMeshes) {
+        pm.visible = plinthTuck > 0.01
+        const xz = THREE.MathUtils.lerp(0.96, 1, plinthTuck)
+        pm.scale.set(xz, Math.max(0.001, plinthTuck), xz)
+      }
+      shadow.visible = floorU > 0.25
+    },
     setSunMood(tint: THREE.Color, gain: number, sun = defaultSun) {
       for (const beam of beams) beam.setMood(tint, gain, sun)
     },
-    updateCutaway(camera: THREE.Vector3, target: THREE.Vector3, dt: number) {
+    updateCutaway(camera: THREE.Vector3, target: THREE.Vector3, dt: number, forceFull = false) {
       direction.subVectors(camera, target).normalize()
       const vertical = Math.abs(direction.y)
       const elevation = THREE.MathUtils.smoothstep(vertical, 0.92, 0.985)
       let changed = false
-      for (const update of walls) changed = update(direction, dt, elevation) || changed
+      for (const update of walls) changed = update(direction, dt, elevation, forceFull) || changed
       return changed
     },
     setHovered(openingId: string | null) {

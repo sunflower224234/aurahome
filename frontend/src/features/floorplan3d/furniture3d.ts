@@ -4,6 +4,7 @@ import { boundsOverlap, dockClearance, findRoomLabelBounds, furnitureBounds, seg
 import { box, canvasTexture, cmToWorld, containsPoint, floorGeometry, kelvinToHex, polygonBounds, solid } from './sceneHelpers'
 import type { ProceduralPbr } from './proceduralPbr'
 import { buildCustomFurnitureMesh, customModelUrl } from './modelResolver3d'
+import { easeFold } from './origamiTransition3d'
 import { roundedTile } from './cleaningOverlay3d'
 
 export type FurnitureHit = {
@@ -828,12 +829,15 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr,
   footprint.raycast = () => {}
   group.add(grid, footprint)
 
-  const cinema = buildStaging(group, plan, m)
+  const stagingWrap = new THREE.Group()
+  stagingWrap.name = 'StagingWrap'
+  group.add(stagingWrap)
+  const cinema = buildStaging(stagingWrap, plan, m)
   if (plan.dock) {
     const station = new THREE.Group()
     station.position.copy(cmToWorld(plan, plan.dock.x_cm, plan.dock.y_cm))
     station.rotation.y = -THREE.MathUtils.degToRad(plan.dock.rot_deg)
-    group.add(station)
+    stagingWrap.add(station)
     dock(station, 0.5, 0.38, m)
   }
 
@@ -1081,8 +1085,44 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr,
     }
   }
 
+  const fixtureOrder = Array.from(fixtures.values()).map((fixture) => {
+    const diag = (fixture.target.x + plan.width_cm / 200) / Math.max(1, plan.width_cm / 100) * 0.55
+      + (fixture.target.z + plan.height_cm / 200) / Math.max(1, plan.height_cm / 100) * 0.45
+    return { fixture, stagger: THREE.MathUtils.clamp(diag, 0, 1) * 0.34 }
+  })
+
   return {
     group, materials: Object.values(m),
+    setFold(progress: number) {
+      const done = progress >= 0.999
+      for (const { fixture, stagger } of fixtureOrder) {
+        const wallMounted = fixture.tag.typeCode === 'ac' || fixture.tag.typeCode === 'curtain'
+        const effectiveStagger = wallMounted ? Math.max(stagger, 0.56) : stagger
+        const localU = done ? 1 : THREE.MathUtils.clamp((progress - effectiveStagger) / (1 - effectiveStagger), 0, 1)
+        if (localU <= 0.002) {
+          fixture.root.visible = false
+          fixture.visual.rotation.x = wallMounted ? 0 : -Math.PI / 2
+          fixture.visual.scale.set(1, 1, 1)
+          continue
+        }
+        fixture.root.visible = true
+        if (wallMounted) {
+          fixture.visual.rotation.x = 0
+          const s = localU >= 0.999 ? 1 : Math.max(0.001, Math.min(1, easeFold(localU)))
+          fixture.visual.scale.set(1, s, s)
+        } else if (localU >= 0.999) {
+          fixture.visual.scale.set(1, 1, 1)
+          fixture.visual.rotation.x = 0
+        } else {
+          const s = Math.max(0.001, THREE.MathUtils.smoothstep(localU, 0.0, 0.38))
+          fixture.visual.scale.set(1, s, 1)
+          fixture.visual.rotation.x = THREE.MathUtils.lerp(-Math.PI / 3, 0, easeFold(localU))
+        }
+      }
+      const stagingU = done ? 1 : THREE.MathUtils.clamp((progress - 0.1) / 0.85, 0, 1)
+      stagingWrap.visible = stagingU > 0.005
+      stagingWrap.scale.setScalar(stagingU >= 0.999 ? 1 : Math.max(0.001, Math.min(1, easeFold(stagingU))))
+    },
     syncPositions(snapshot: FloorPlanSnapshot) {
       if (lastPlan === snapshot) return
       lastPlan = snapshot

@@ -13,14 +13,18 @@ import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import { boundsOverlap, furnitureBounds } from '../floorplan/furnitureGeometry'
 import { buildArchitecture } from './architecture3d'
 import type { OpeningHit } from './architecture3d'
+import { createBlueprintSheet } from './blueprintCanvas3d'
 import { buildFurniture } from './furniture3d'
 import type { FurnitureHit, PropHit } from './furniture3d'
 import { buildCleaningOverlay } from './cleaningOverlay3d'
+import { attachOrigamiClayAndEdges, rangeProgress } from './origamiTransition3d'
 import { createProceduralPbr } from './proceduralPbr'
 import { TIME_OF_DAY_PRESETS, cmToWorld, coversPoint, createArchEnvironment, disposeScene, polygonBounds, roomAt, visibleBounds } from './sceneHelpers'
 
 export type CameraPresetId = 'overview' | 'living' | 'bedroom' | 'study' | 'top'
 export type CameraPreset = { id: CameraPresetId; room?: Room }
+export type TransitionMode = 'none' | 'intro' | 'to-3d' | 'to-2d'
+export type TransitionRequest = { id: number; mode: TransitionMode; durationSec: number }
 
 type Props = {
   plan: FloorPlanSnapshot | null
@@ -41,6 +45,9 @@ type Props = {
   types?: DeviceType[]
   timeOfDay?: TimeOfDay
   followRobot?: boolean
+  active?: boolean
+  transition?: TransitionRequest | null
+  onTransitionComplete?: (mode: TransitionMode, requestId: number) => void
   onMoveFurniture?: (id: number, x_cm: number, y_cm: number, roomId?: number) => void
   onDropNewItem?: (typeCode: string, x_cm: number, y_cm: number, roomId: number) => void
   onEnterEdit?: () => void
@@ -126,6 +133,26 @@ function nearestRoomGridPoint(room: Room, plan: FloorPlanSnapshot, x: number, y:
     }
   }
   return nearest
+}
+
+function overheadPlanDestination(
+  plan: FloorPlanSnapshot,
+  guest: boolean,
+  camera: THREE.PerspectiveCamera,
+  clientWidth: number,
+  clientHeight: number,
+): CameraDestination {
+  const bounds = visibleBounds(plan, guest)
+  const target = cmToWorld(plan, (bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2, 0)
+  const widthCm = Math.max(100, bounds.right - bounds.left)
+  const heightCm = Math.max(100, bounds.bottom - bounds.top)
+  const fit = Math.max(0.06, Math.min((clientWidth - 148) / widthCm, (clientHeight - 136) / heightCm))
+  const visibleHeightM = clientHeight / (fit * 100)
+  const radius = Math.max(
+    MIN_DISTANCE,
+    visibleHeightM / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) - 0.008,
+  )
+  return { target, orbit: new THREE.Spherical(radius, 0.0005, 0) }
 }
 
 function cameraDestination(plan: FloorPlanSnapshot, guest: boolean, preset: CameraPreset, camera: THREE.PerspectiveCamera): CameraDestination {
@@ -228,6 +255,7 @@ function createPostProcessing(renderer: THREE.WebGLRenderer, scene: THREE.Scene,
   composer.addPass(outputPass)
   return {
     composer,
+    gtaoPass,
     dispose() {
       gtaoPass.dispose()
       gtaoPass.gtaoMaterial.dispose()
@@ -270,7 +298,9 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   const architecture = buildArchitecture(plan, guest, pbr)
   const furniture = buildFurniture(plan, pbr, props.types)
   const overlay = buildCleaningOverlay(plan)
-  scene.add(architecture.group, furniture.group, overlay.group)
+  const blueprint = createBlueprintSheet(plan, guest, timeOfDay, renderer.capabilities.getMaxAnisotropy())
+  const origami = attachOrigamiClayAndEdges([architecture.group, furniture.group], plan, guest, timeOfDay)
+  scene.add(blueprint.mesh, architecture.group, furniture.group, overlay.group)
   // Three uses the scene IBL gain for implicit maps. Give the glossy finishes
   // an explicit map so their individual gains can be applied as well.
   const reflectiveMaterials = new Map<THREE.MeshPhysicalMaterial, number>()
@@ -303,7 +333,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   const hemi = new THREE.HemisphereLight(initialMood.hemiSky, initialMood.hemiGround, initialMood.hemiIntensity)
   scene.add(hemi, key, key.target, fill, fill.target)
   const post = createPostProcessing(renderer, scene, camera)
-  const { composer } = post
+  const { composer, gtaoPass } = post
 
   camera.position.set(0, 10, 6)
   const controls = new OrbitControls(camera, canvas)
@@ -328,6 +358,8 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     const target = TIME_OF_DAY_PRESETS[requested]
     if (requested !== timeOfDay) {
       timeOfDay = requested
+      blueprint.updateTheme(requested, current().plan ?? plan, guest)
+      origami.setTheme(requested)
       remainingMood = 1
       targetPosition.set(...target.sunPosition)
       targetColors[0].set(target.sunColor)
@@ -364,6 +396,168 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   let framingPreset: CameraPreset | null = props.preset
   const orbit = new THREE.Spherical()
   const offset = new THREE.Vector3()
+  const transTarget = new THREE.Vector3()
+  const transOrbit = new THREE.Spherical()
+
+  type ActiveTransition = {
+    id: number
+    mode: Exclude<TransitionMode, 'none'>
+    durationSec: number
+    elapsed: number
+    fromDest: CameraDestination
+    toDest: CameraDestination
+  }
+  let activeTransition: ActiveTransition | null = null
+  let lastTransitionId = 0
+  let debugHold: { u: number; mode: Exclude<TransitionMode, 'none'> } | null = null
+  let settledIn2D = false
+  let elapsed = 0
+
+  function applyTransitionVisuals(u: number, mode: Exclude<TransitionMode, 'none'>, time: number, fromDest: CameraDestination, toDest: CameraDestination) {
+    const clamped = THREE.MathUtils.clamp(u, 0, 1)
+    const bpDraw = mode === 'intro' ? rangeProgress(clamped, 0.0, 0.24) : 1.0
+    const bpOpacity = 1.0 - THREE.MathUtils.smoothstep(clamped, 0.62, 0.86)
+    blueprint.setState(bpDraw, bpOpacity, time, renderer.toneMappingExposure)
+
+    const outerU = mode === 'intro' ? rangeProgress(clamped, 0.24, 0.56) : rangeProgress(clamped, 0.04, 0.48)
+    const innerU = mode === 'intro' ? rangeProgress(clamped, 0.32, 0.60) : rangeProgress(clamped, 0.10, 0.52)
+    const floorU = mode === 'intro' ? rangeProgress(clamped, 0.30, 0.64) : rangeProgress(clamped, 0.08, 0.56)
+    const furnU = mode === 'intro' ? rangeProgress(clamped, 0.44, 0.72) : rangeProgress(clamped, 0.24, 0.66)
+    architecture.setFold(outerU, innerU, floorU)
+    furniture.setFold(furnU)
+
+    const paperWeight = 1.0 - THREE.MathUtils.smoothstep(clamped, 0.84, 0.96)
+    const waveProgress = mode === 'intro' ? rangeProgress(clamped, 0.56, 0.93) : rangeProgress(clamped, 0.48, 0.92)
+    const wavePos = THREE.MathUtils.lerp(-0.16, 1.28, waveProgress)
+    const creaseStart = mode === 'intro' ? 0.22 : 0.04
+    const creaseOpacity = 0.82 * THREE.MathUtils.smoothstep(clamped, creaseStart, creaseStart + 0.14) * (1.0 - THREE.MathUtils.smoothstep(clamped, 0.86, 0.96))
+    origami.setState(paperWeight, wavePos, creaseOpacity)
+
+    // Keep gtaoPass.enabled = true ALWAYS to preserve EffectComposer's even swap parity (beauty stays in readBuffer)
+    gtaoPass.blendIntensity = 0.68 * THREE.MathUtils.smoothstep(clamped, 0.34, 0.56)
+    overlay.group.visible = clamped > 0.78
+
+    // Smooth cinema crane interpolation between zenith overhead blueprint and target 3D framing.
+    // Call camera.lookAt directly instead of controls.update() so OrbitControls never clamps phi >= 0.12 or radius <= MAX_DISTANCE!
+    const camStart = mode === 'intro' ? 0.18 : 0.0
+    const camT = THREE.MathUtils.smoothstep(clamped, camStart, 1.0)
+    const easedCam = camT * camT * (3 - 2 * camT)
+    const startCam = mode === 'to-2d' ? toDest : fromDest
+    const endCam = mode === 'to-2d' ? fromDest : toDest
+    // When mode === 'to-2d', clamped runs 1 -> 0, so startCam=overhead (u=0) and endCam=3D (u=1)
+    transTarget.lerpVectors(startCam.target, endCam.target, easedCam)
+    const thetaDiff = Math.atan2(
+      Math.sin(endCam.orbit.theta - startCam.orbit.theta),
+      Math.cos(endCam.orbit.theta - startCam.orbit.theta),
+    )
+    const arcLift = Math.sin(easedCam * Math.PI) * 0.12
+    transOrbit.set(
+      THREE.MathUtils.lerp(startCam.orbit.radius, endCam.orbit.radius, easedCam) + arcLift * 1.4,
+      THREE.MathUtils.lerp(startCam.orbit.phi, endCam.orbit.phi, easedCam),
+      startCam.orbit.theta + thetaDiff * easedCam,
+    )
+    controls.target.copy(transTarget)
+    camera.position.copy(transTarget).add(offset.setFromSpherical(transOrbit))
+    camera.lookAt(transTarget)
+  }
+
+  function settle3D() {
+    settledIn2D = false
+    blueprint.setState(1, 0, elapsed, renderer.toneMappingExposure)
+    architecture.setFold(1, 1, 1)
+    furniture.setFold(1)
+    origami.setState(0, 1.5, 0)
+    gtaoPass.blendIntensity = 0.68
+    overlay.group.visible = true
+    controls.enabled = true
+  }
+
+  function finishTransition(cancelled = false) {
+    if (!activeTransition) return
+    const finished = activeTransition
+    activeTransition = null
+    if (finished.mode === 'to-2d') {
+      settledIn2D = true
+      applyTransitionVisuals(0, 'to-2d', elapsed, finished.fromDest, finished.toDest)
+      controls.enabled = false
+      popover.hidden = true
+      if (fitted) composer.render()
+    } else {
+      settle3D()
+      controls.target.copy(finished.toDest.target)
+      camera.position.copy(finished.toDest.target).add(offset.setFromSpherical(finished.toDest.orbit))
+      controls.update()
+      architecture.updateCutaway(camera.position, controls.target, 2, false)
+      renderer.shadowMap.needsUpdate = true
+    }
+    if (!cancelled) current().onTransitionComplete?.(finished.mode, finished.id)
+    else current().onTransitionComplete?.(finished.mode, finished.id)
+  }
+
+  function startTransition(request: TransitionRequest) {
+    if (request.mode === 'none' || request.id === lastTransitionId) return
+    if (debugHold && request.id === 1) {
+      lastTransitionId = request.id
+      return
+    }
+    settledIn2D = false
+    lastTransitionId = request.id
+    debugHold = null
+    const state = current()
+    const activePlan = state.plan ?? plan
+    blueprint.updateTheme(state.timeOfDay ?? timeOfDay, activePlan, guest)
+    origami.setTheme(state.timeOfDay ?? timeOfDay)
+
+    const { clientWidth, clientHeight } = host
+    const overDest = overheadPlanDestination(activePlan, guest, camera, Math.max(320, clientWidth), Math.max(240, clientHeight))
+    const presetDest = cameraDestination(activePlan, guest, state.preset, camera)
+
+    if (reduceMotion.matches || request.durationSec <= 0.05) {
+      if (request.mode === 'to-2d') {
+        applyTransitionVisuals(0, 'to-2d', elapsed, presetDest, overDest)
+      } else {
+        settle3D()
+        controls.target.copy(presetDest.target)
+        camera.position.copy(presetDest.target).add(offset.setFromSpherical(presetDest.orbit))
+        controls.update()
+        architecture.updateCutaway(camera.position, controls.target, 2, false)
+      }
+      renderer.shadowMap.needsUpdate = true
+      state.onTransitionComplete?.(request.mode, request.id)
+      return
+    }
+
+    destination = null
+    clearDrag()
+    setHover(null)
+    popover.hidden = true
+    controls.enabled = false
+
+    let fromDest: CameraDestination
+    let toDest: CameraDestination
+    if (request.mode === 'to-2d') {
+      const curOrbit = new THREE.Spherical().setFromVector3(offset.subVectors(camera.position, controls.target))
+      fromDest = { target: controls.target.clone(), orbit: curOrbit }
+      toDest = overDest
+    } else {
+      fromDest = overDest
+      toDest = presetDest
+    }
+
+    activeTransition = {
+      id: request.id,
+      mode: request.mode,
+      durationSec: request.durationSec,
+      elapsed: 0,
+      fromDest,
+      toDest,
+    }
+    applyTransitionVisuals(request.mode === 'to-2d' ? 1 : 0, request.mode, elapsed, fromDest, toDest)
+    architecture.updateCutaway(camera.position, controls.target, 2, request.mode !== 'to-2d')
+    renderer.shadowMap.needsUpdate = true
+    if (fitted) composer.render()
+  }
+
   const updateCamera = (dt: number) => {
     if (!destination) return
     const { target, orbit: goal } = destination
@@ -413,10 +607,38 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
       }
     }
     if (!fitted) {
-      architecture.updateCutaway(camera.position, controls.target, 2)
-      furniture.animateEffects(0, 2, architecture.wallHeights)
-      renderer.shadowMap.needsUpdate = true
       fitted = true
+      const params = new URLSearchParams(window.location.search)
+      const introUParam = params.get('introU')
+      const introU = introUParam !== null ? Number(introUParam) : NaN
+      if (Number.isFinite(introU) && introU >= 0 && introU <= 1) {
+        const rawMode = params.get('introMode')
+        const holdMode: Exclude<TransitionMode, 'none'> = rawMode === 'to-2d' || rawMode === 'to-3d' ? rawMode : 'intro'
+        const state = current()
+        const activePlan = state.plan ?? plan
+        blueprint.updateTheme(state.timeOfDay ?? timeOfDay, activePlan, guest)
+        origami.setTheme(state.timeOfDay ?? timeOfDay)
+        debugHold = { u: introU, mode: holdMode }
+        controls.enabled = false
+        const overDest = overheadPlanDestination(activePlan, guest, camera, Math.max(320, host.clientWidth), Math.max(240, host.clientHeight))
+        const presetDest = cameraDestination(activePlan, guest, state.preset, camera)
+        const fromDest = holdMode === 'to-2d' ? presetDest : overDest
+        const toDest = holdMode === 'to-2d' ? overDest : presetDest
+        applyTransitionVisuals(introU, holdMode, 0.5, fromDest, toDest)
+        architecture.updateCutaway(camera.position, controls.target, 2, introU < 0.74)
+        furniture.animateEffects(0, 2, architecture.wallHeights)
+        renderer.shadowMap.needsUpdate = true
+      } else {
+        const initialTrans = current().transition
+        if (initialTrans && initialTrans.mode !== 'none' && initialTrans.id !== lastTransitionId) {
+          startTransition(initialTrans)
+        } else {
+          settle3D()
+          architecture.updateCutaway(camera.position, controls.target, 2)
+          furniture.animateEffects(0, 2, architecture.wallHeights)
+          renderer.shadowMap.needsUpdate = true
+        }
+      }
     }
     composer.render()
   }
@@ -599,6 +821,10 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     if (!drag) canvas.style.cursor = ''
   }
   const onDown = (event: PointerEvent) => {
+    if (activeTransition) {
+      finishTransition(true)
+      return
+    }
     if (drag || !event.isPrimary || event.button !== 0) return
     press = { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false }
     lastClick = false
@@ -658,7 +884,15 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     const item = state.plan!.furniture.find(({ id }) => id === hit.furnitureId)!
     monitorAction(state, item)?.run()
   }
+  const onWheelInterrupt = () => {
+    if (activeTransition) finishTransition(true)
+  }
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && activeTransition) {
+      event.preventDefault()
+      finishTransition(true)
+      return
+    }
     if (event.key.toLowerCase() !== 'r' || event.repeat || event.metaKey || event.ctrlKey || event.altKey || drag
       || (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]'))) return
     const state = current()
@@ -671,7 +905,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
 
   function positionPopover() {
     const id = popover.dataset.furnitureId
-    if (!id || drag) {
+    if (!id || drag || activeTransition || debugHold) {
       popover.hidden = true
       return
     }
@@ -687,6 +921,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   }
 
   canvas.addEventListener('pointerdown', onDown, true)
+  canvas.addEventListener('wheel', onWheelInterrupt, { passive: true })
   canvas.addEventListener('pointermove', onMove)
   canvas.addEventListener('pointerup', onUp, true)
   canvas.addEventListener('pointercancel', onCancel)
@@ -694,6 +929,51 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   canvas.addEventListener('dblclick', onDoubleClick)
   window.addEventListener('keydown', onKeyDown)
   controls.addEventListener('start', stopPreset)
+
+  // Deterministic QA hook for keyframe auditing (no UI footprint)
+  const debugWindow = window as unknown as {
+    __auraIntroDebug?: {
+      setProgress: (u: number, mode?: Exclude<TransitionMode, 'none'>) => void
+      release: () => void
+      getState: () => { active: boolean; mode: string | null; u: number }
+    }
+  }
+  debugWindow.__auraIntroDebug = {
+    setProgress(u, mode = 'intro') {
+      const state = current()
+      const activePlan = state.plan ?? plan
+      blueprint.updateTheme(state.timeOfDay ?? timeOfDay, activePlan, guest)
+      origami.setTheme(state.timeOfDay ?? timeOfDay)
+      activeTransition = null
+      debugHold = { u: THREE.MathUtils.clamp(u, 0, 1), mode }
+      controls.enabled = false
+      const overDest = overheadPlanDestination(activePlan, guest, camera, Math.max(320, host.clientWidth), Math.max(240, host.clientHeight))
+      const presetDest = cameraDestination(activePlan, guest, state.preset, camera)
+      const fromDest = mode === 'to-2d' ? presetDest : overDest
+      const toDest = mode === 'to-2d' ? overDest : presetDest
+      applyTransitionVisuals(debugHold.u, mode, elapsed, fromDest, toDest)
+      architecture.updateCutaway(camera.position, controls.target, 2, debugHold.u < 0.74)
+      renderer.shadowMap.needsUpdate = true
+      composer.render()
+    },
+    release() {
+      debugHold = null
+      settle3D()
+      const state = current()
+      const presetDest = cameraDestination(state.plan ?? plan, guest, state.preset, camera)
+      controls.target.copy(presetDest.target)
+      camera.position.copy(presetDest.target).add(offset.setFromSpherical(presetDest.orbit))
+      controls.update()
+      architecture.updateCutaway(camera.position, controls.target, 2, false)
+      renderer.shadowMap.needsUpdate = true
+    },
+    getState() {
+      if (debugHold) return { active: true, mode: debugHold.mode, u: debugHold.u }
+      if (!activeTransition) return { active: false, mode: null, u: 1 }
+      const raw = THREE.MathUtils.clamp(activeTransition.elapsed / activeTransition.durationSec, 0, 1)
+      return { active: true, mode: activeTransition.mode, u: activeTransition.mode === 'to-2d' ? 1 - raw : raw }
+    },
+  }
 
   function sync() {
     const state = current()
@@ -715,16 +995,40 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   resize.observe(host)
 
   let previous = performance.now()
-  let elapsed = 0
+  let shadowTick = 0
   renderer.setAnimationLoop((now) => {
-    const dt = THREE.MathUtils.clamp((now - previous) / 1000, 0, 0.05)
+    const rawDt = Math.max(0, (now - previous) / 1000)
+    const dt = THREE.MathUtils.clamp(rawDt, 0, 0.05)
+    const transDt = THREE.MathUtils.clamp(rawDt, 0, 0.14)
     previous = now
-    if (!fitted) return
-    elapsed += dt
     const state = current()
+    if (!fitted || state.active === false) return
+    elapsed += dt
     const motionDt = reduceMotion.matches ? 2 : dt
     const motionTime = reduceMotion.matches ? 0 : elapsed
     const lightMoved = updateMood(dt, state.timeOfDay ?? 'afternoon')
+
+    if (debugHold) {
+      composer.render(dt)
+      return
+    }
+
+    if (activeTransition) {
+      activeTransition.elapsed += transDt
+      const raw = THREE.MathUtils.clamp(activeTransition.elapsed / activeTransition.durationSec, 0, 1)
+      const u = activeTransition.mode === 'to-2d' ? 1 - raw : raw
+      applyTransitionVisuals(u, activeTransition.mode, motionTime, activeTransition.fromDest, activeTransition.toDest)
+      const cutaway = architecture.updateCutaway(camera.position, controls.target, motionDt, u < 0.74)
+      const doors = architecture.updateDoors(motionDt, state.plan!.openings)
+      shadowTick += 1
+      if (cutaway || doors || lightMoved || shadowTick % 3 === 0) renderer.shadowMap.needsUpdate = true
+      composer.render(dt)
+      if (raw >= 1) finishTransition(false)
+      return
+    }
+
+    if (settledIn2D) return
+
     const effects = furniture.animateEffects(motionTime, motionDt, architecture.wallHeights)
     overlay.animate(motionTime)
     updateFollow(state.followRobot ?? false)
@@ -748,17 +1052,21 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   return {
     sync,
     dropPosition,
+    runTransition: startTransition,
     focus(preset: CameraPreset) {
+      if (activeTransition) finishTransition(true)
       framingPreset = preset
       destination = cameraDestination(plan, guest, preset, camera)
     },
     dispose() {
       renderer.setAnimationLoop(null)
+      if (debugWindow.__auraIntroDebug) delete debugWindow.__auraIntroDebug
       resize.disconnect()
       controls.removeEventListener('start', stopPreset)
       clearDrag()
       controls.dispose()
       canvas.removeEventListener('pointerdown', onDown, true)
+      canvas.removeEventListener('wheel', onWheelInterrupt)
       canvas.removeEventListener('pointermove', onMove)
       canvas.removeEventListener('pointerup', onUp, true)
       canvas.removeEventListener('pointercancel', onCancel)
@@ -767,6 +1075,8 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
       window.removeEventListener('keydown', onKeyDown)
       tooltip.hidden = true
       popover.hidden = true
+      origami.dispose()
+      blueprint.dispose()
       post.dispose()
       scene.environment = null
       radiance.dispose()
@@ -782,13 +1092,14 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
 
 export default function Floorplan3DCanvas(props: Props) {
   const { plan, role, preset, presetRequest, devices, selectedFurnitureId, selectedDeviceId, showOverlay,
-    robotTrack, robotPlan, robotLocked, editing = false, types, onRotateFurniture, onDeleteFurniture,
+    robotTrack, robotPlan, robotLocked, editing = false, types, transition, onRotateFurniture, onDeleteFurniture,
     onDropNewItem, onEnterEdit } = props
   const host = useRef<HTMLDivElement>(null)
   const tooltip = useRef<HTMLDivElement>(null)
   const popover = useRef<HTMLDivElement>(null)
   const latest = useRef(props)
   const runtime = useRef<ReturnType<typeof createScene>>(null)
+  const lastFocusKeyRef = useRef<string | null>(null)
   const [unavailable, setUnavailable] = useState(false)
   const hasGeometry = plan !== null && (role !== 'guest' || plan.rooms.length > 0)
   const geometryKey = useMemo(() => plan && JSON.stringify([
@@ -814,8 +1125,20 @@ export default function Floorplan3DCanvas(props: Props) {
     runtime.current?.sync()
   }, [devices, selectedFurnitureId, selectedDeviceId, showOverlay, robotTrack, robotPlan, robotLocked, plan, editing])
   useEffect(() => {
+    const key = `${preset.id}:${preset.room?.id ?? ''}:${presetRequest}`
+    if (lastFocusKeyRef.current === null) {
+      lastFocusKeyRef.current = key
+      return
+    }
+    if (lastFocusKeyRef.current === key) return
+    lastFocusKeyRef.current = key
     runtime.current?.focus(latest.current.preset)
   }, [preset.id, preset.room?.id, presetRequest])
+  useEffect(() => {
+    if (transition && transition.mode !== 'none') {
+      runtime.current?.runTransition(transition)
+    }
+  }, [transition])
   useEffect(() => {
     if (!hasGeometry || unavailable || !editing || role !== 'admin' || robotLocked || !types) return
     const cards = host.current!.closest('.sandtable')

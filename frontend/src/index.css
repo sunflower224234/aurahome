@@ -1758,7 +1758,56 @@ input[type="range"]:disabled { opacity: 0.45; }
   color: var(--text-secondary);
 }
 
-/* 3D Canvas, Tooltip & Floating P3R Action Tag */
+/* 3D Canvas, Seamless 2D/3D Handoff Overlay, Tooltip & Floating P3R Action Tag */
+.floorplan-2d-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  opacity: 1;
+  visibility: visible;
+}
+
+.floorplan-2d-layer[data-visible="false"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.floorplan-3d-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.floorplan-3d-overlay[data-active="false"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.floorplan-3d-overlay[data-handoff="in"] {
+  animation: p3-handoff-in 130ms var(--p3-whip) both;
+}
+
+.floorplan-3d-overlay[data-handoff="out"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes p3-handoff-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.floorplan-replay-btn {
+  padding-inline: 7px;
+  border-left: 1px solid var(--p3-border-subtle);
+  margin-left: 2px;
+}
+
 .floorplan-3d { position: absolute; inset: 0; }
 .floorplan-3d canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .floorplan-3d-unavailable {

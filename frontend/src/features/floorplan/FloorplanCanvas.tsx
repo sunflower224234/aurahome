@@ -1,22 +1,23 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import { Circle, Group, Layer, Line, Rect, Stage, Text } from 'react-konva'
-import { Bot, Box, Check, Map, Minus, Moon, Plus, RotateCw, Sun, Sunrise, Sunset, Trash2, Undo2 } from 'lucide-react'
+import { Bot, Box, Check, Map, Minus, Moon, Plus, RotateCcw, RotateCw, Sun, Sunrise, Sunset, Trash2, Undo2 } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { DeviceProjection, Opening, PlacedFurniture, TimeOfDay, Wall } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
 import { useNow } from '../../utils/useNow'
 import { boundsOverlap, dockClearance, findFurnitureRoom, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from './furnitureGeometry'
 import type { Bounds } from './furnitureGeometry'
-import { Door, Floors, Walls } from './Architecture'
+import { BlueprintAnnotations, Door, Floors, Walls } from './Architecture'
 import { AirflowLayer, CleaningOverlay, LampGlows } from './CanvasEffects'
 import { ConsoleArt, FurnitureArt, PlantArt, VacuumArt } from './FurnitureArt'
 import { usePbrAssets } from './pbrAssets'
 import { FurnishTray } from './FurnishTray'
 import { SceneDock } from './SceneDock'
-import { playDropSound, playP3RBladeTick } from '../../utils/sound'
+import { playDropSound, playP3RBladeTick, playP3RSweep } from '../../utils/sound'
 import { triggerP3RSparks, triggerP3RTransition } from '../../utils/p3rMotion'
-import type { CameraPreset, CameraPresetId } from '../floorplan3d/Floorplan3DCanvas'
+import { BLUEPRINT_THEMES } from '../floorplan3d/blueprintCanvas3d'
+import type { CameraPreset, CameraPresetId, TransitionMode, TransitionRequest } from '../floorplan3d/Floorplan3DCanvas'
 
 const Floorplan3DCanvas = lazy(() => import('../floorplan3d/Floorplan3DCanvas'))
 
@@ -34,6 +35,7 @@ const BADGE_TONES = {
 
 type CanvasLabel = { box: Bounds; text: string; selected: boolean; tone?: keyof typeof BADGE_TONES }
 type ViewMode = '3d' | '2d'
+type StagePhase = '3d' | '2d' | 'to-3d' | 'to-2d'
 const ATMOSPHERES = [
   ['morning', '晨光', 'MORNING', '07', Sunrise],
   ['afternoon', '午后', 'AFTERNOON', '03', Sun],
@@ -41,7 +43,17 @@ const ATMOSPHERES = [
   ['night', '夜晚', 'DARK HOUR', '00', Moon],
 ] as const satisfies ReadonlyArray<readonly [TimeOfDay, string, string, string, typeof Sun]>
 
-function ViewToggle({ value, onChange }: { value: ViewMode; onChange: (mode: ViewMode) => void }) {
+function ViewToggle({
+  value,
+  canReplay,
+  onChange,
+  onReplay,
+}: {
+  value: ViewMode
+  canReplay: boolean
+  onChange: (mode: ViewMode) => void
+  onReplay: () => void
+}) {
   return (
     <div className={CAPSULE + ' floorplan-view-toggle'} role="group" aria-label="视图">
       <button type="button" className={TOOL} aria-pressed={value === '3d'} onClick={() => { if (value !== '3d') playP3RBladeTick(); onChange('3d') }}>
@@ -50,6 +62,17 @@ function ViewToggle({ value, onChange }: { value: ViewMode; onChange: (mode: Vie
       <button type="button" className={TOOL} aria-pressed={value === '2d'} onClick={() => { if (value !== '2d') playP3RBladeTick(); onChange('2d') }}>
         <Map size={14} aria-hidden="true" /> 2D
       </button>
+      {canReplay && (
+        <button
+          type="button"
+          className={TOOL + ' floorplan-replay-btn'}
+          aria-label="重播展开"
+          title="重播 2D→3D 折纸展开"
+          onClick={onReplay}
+        >
+          <RotateCcw size={13} aria-hidden="true" />
+        </button>
+      )}
     </div>
   )
 }
@@ -165,9 +188,16 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   const plan = editing ? draftPlan : floorplan
   const hasPlan = plan !== null && (role !== 'guest' || plan.rooms.length > 0)
   const containerRef = useRef<HTMLDivElement>(null)
-  const [viewMode, setViewMode] = useState<ViewMode>('3d')
+  const transitionSeqRef = useRef(1)
+  const handoffTimerRef = useRef<number | null>(null)
+  const [stagePhase, setStagePhase] = useState<StagePhase>('3d')
+  const [transition, setTransition] = useState<TransitionRequest | null>({ id: 1, mode: 'intro', durationSec: 3.4 })
+  const [handoffState, setHandoffState] = useState<'none' | 'in' | 'out'>('none')
   const [cameraRequest, setCameraRequest] = useState<{ id: CameraPresetId; revision: number }>({ id: 'overview', revision: 0 })
-  const view3d = viewMode === '3d'
+  const viewMode: ViewMode = stagePhase === '2d' || stagePhase === 'to-2d' ? '2d' : '3d'
+  const view3d = stagePhase !== '2d'
+  const show2DLayer = stagePhase === '2d' || stagePhase === 'to-2d' || (stagePhase === 'to-3d' && handoffState === 'in')
+  const show2DVisible = stagePhase === '2d' || handoffState !== 'none'
   const [size, setSize] = useState({ width: 760, height: 540 })
   const [zoom, setZoom] = useState(1)
   const [hoveredOpening, setHoveredOpening] = useState<string | null>(null)
@@ -175,6 +205,86 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   const [dragPreview, setDragPreview] = useState<{ id: number; x_cm: number; y_cm: number } | null>(null)
   const assets = usePbrAssets()
   const now = useNow()
+
+  useEffect(() => () => {
+    if (handoffTimerRef.current !== null) window.clearTimeout(handoffTimerRef.current)
+  }, [])
+
+  const clearHandoffTimer = () => {
+    if (handoffTimerRef.current !== null) {
+      window.clearTimeout(handoffTimerRef.current)
+      handoffTimerRef.current = null
+    }
+  }
+
+  const handleViewSwitch = (nextMode: ViewMode) => {
+    clearHandoffTimer()
+    if (nextMode === '3d') {
+      if (stagePhase === '3d') return
+      if (stagePhase === 'to-3d' || stagePhase === 'to-2d') {
+        setHandoffState('none')
+        setTransition(null)
+        setStagePhase('3d')
+        return
+      }
+      // 2D -> 3D instant keep-alive origami fold-up (2.0s snappy, zero WebGL rebuild delay!)
+      setZoom(1)
+      setStagePhase('to-3d')
+      setHandoffState('in')
+      const id = ++transitionSeqRef.current
+      setTransition({ id, mode: 'to-3d', durationSec: 2.0 })
+      playP3RSweep('arc')
+      handoffTimerRef.current = window.setTimeout(() => {
+        handoffTimerRef.current = null
+        setHandoffState('none')
+      }, 130)
+      return
+    }
+
+    // Requesting 2D
+    if (stagePhase === '2d') return
+    if (stagePhase === 'to-2d' || stagePhase === 'to-3d') {
+      setHandoffState('none')
+      setTransition(null)
+      setStagePhase('2d')
+      return
+    }
+    // 3D -> 2D reverse fold-flat (1.85s snappy)
+    setZoom(1)
+    setStagePhase('to-2d')
+    setHandoffState('none')
+    const id = ++transitionSeqRef.current
+    setTransition({ id, mode: 'to-2d', durationSec: 1.85 })
+    playP3RSweep('arc')
+  }
+
+  const handleReplayIntro = () => {
+    if (stagePhase !== '3d') return
+    clearHandoffTimer()
+    setHandoffState('none')
+    const id = ++transitionSeqRef.current
+    setTransition({ id, mode: 'intro', durationSec: 3.4 })
+    playP3RSweep('arc')
+  }
+
+  const handleTransitionComplete = (mode: TransitionMode, requestId: number) => {
+    if (requestId !== transitionSeqRef.current) return
+    if (mode === 'to-2d') {
+      // Konva 2D is already pre-mounted & painted underneath; velvet-dissolve 3D blueprint out over 260ms
+      setHandoffState('out')
+      clearHandoffTimer()
+      handoffTimerRef.current = window.setTimeout(() => {
+        handoffTimerRef.current = null
+        setHandoffState('none')
+        setTransition(null)
+        setStagePhase('2d')
+      }, 270)
+      return
+    }
+    setHandoffState('none')
+    setTransition(null)
+    setStagePhase('3d')
+  }
 
   useEffect(() => {
     if (!editing) return
@@ -266,7 +376,12 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
 
   const stageToolbar = (
     <div className="stage-toolbar">
-      <ViewToggle value={viewMode} onChange={setViewMode} />
+      <ViewToggle
+        value={viewMode}
+        canReplay={stagePhase === '3d'}
+        onChange={handleViewSwitch}
+        onReplay={handleReplayIntro}
+      />
       <div className="stage-toolbar-side">
         <div className={CAPSULE + ' atmosphere-bar'} role="group" aria-label="时段">
           {ATMOSPHERES.map(([id, label, en, code, Icon]) => (
@@ -287,7 +402,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
             </button>
           ))}
         </div>
-        {!view3d && (
+        {stagePhase === '2d' && (
           <div className={CAPSULE + ' zoom-tools'} role="group" aria-label="缩放">
             <button type="button" onClick={() => setZoom((value) => Math.max(0.6, value - 0.15))} className={TOOL} disabled={zoom <= 0.6} aria-label="缩小"><Minus size={13} /></button>
             <button type="button" onClick={() => setZoom(1)} className={TOOL}>{Math.round(zoom * 100)}%</button>
@@ -329,7 +444,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   ) : (
     <div className="sandtable-controls">
       <SceneDock hasOverlay={hasOverlay} showOverlay={showOverlay} robotRunning={robotRunning || robotState === 'charging'} />
-      {view3d && (
+      {stagePhase === '3d' && (
         <div className={CAPSULE + ' camera-presets'} role="group" aria-label="视角">
           {presets.map(({ id, label }) => (
             <button key={id} type="button" className={TOOL} aria-pressed={!followRobot && id === preset.id} onClick={() => {
@@ -350,47 +465,13 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
     </div>
   )
 
-  if (view3d) {
-    return (
-      <div className="sandtable">
-        <div className="stage-layout">
-          {stageToolbar}
-          <div className="sandtable-stage" data-atmosphere={timeOfDay}>
-            <Suspense fallback={<p className="floorplan-3d-unavailable" role="status">LOADING 3D…</p>}>
-              <Floorplan3DCanvas
-                plan={plan} devices={devices} role={role} robotLocked={editLocked}
-                robotTrack={activeRobotTrack} robotPlan={currentRobotPlan} showOverlay={showOverlay}
-                selectedFurnitureId={selectedFurnitureId} selectedDeviceId={selectedDeviceId}
-                preset={preset} presetRequest={cameraRequest.revision}
-                selectItem={selectItem} toggleOpening={toggleOpening} sendDeviceCommand={sendDeviceCommand}
-                editing={editing} types={types} timeOfDay={timeOfDay} followRobot={followRobot}
-                onMoveFurniture={(id, x_cm, y_cm, roomId) => updateDraftFurniture(id, roomId !== undefined ? { x_cm, y_cm, roomId } : { x_cm, y_cm })}
-                onDropNewItem={(typeCode, x_cm, y_cm, roomId) => void addItemToRoom(typeCode, roomId, { x_cm, y_cm })}
-                onEnterEdit={() => setMode('edit')}
-                onRotateFurniture={rotateFurniture}
-                onDeleteFurniture={(id) => void removeFurniture(id)}
-                onToggleRobot={() => {
-                  setRightTab('robot')
-                  if (robotRunning || robotState === 'charging') void stopRobotClean()
-                  else void startRobotClean(true)
-                }}
-                onFollowRobotChange={setFollowRobot}
-              />
-            </Suspense>
-          </div>
-        </div>
-        {bottomControls}
-      </div>
-    )
-  }
-
   const width = role === 'guest' && plan.rooms.length > 0
     ? Math.max(...plan.rooms.flatMap(({ polygon }) => polygon.map(({ x_cm }) => x_cm)))
     : plan.width_cm
   const height = role === 'guest' && plan.rooms.length > 0
     ? Math.max(...plan.rooms.flatMap(({ polygon }) => polygon.map(({ y_cm }) => y_cm)))
     : plan.height_cm
-  const fit = Math.min((size.width - 42) / width, (size.height - 32) / height)
+  const fit = Math.min((size.width - 148) / width, (size.height - 136) / height)
   const scale = Math.max(0.06, fit * zoom)
   const view = {
     x: (size.width - width * scale) / 2,
@@ -407,6 +488,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
     : plan.dock
       ? { x: plan.dock.x_cm, y: plan.dock.y_cm, rotation: plan.dock.rot_deg }
       : robotFurniture && { x: robotFurniture.x_cm, y: robotFurniture.y_cm, rotation: robotFurniture.rot_deg }
+  const blueprintTheme = BLUEPRINT_THEMES[timeOfDay]
 
   const handle2DDrop = (event: DragEvent<HTMLDivElement>) => {
     if (!editing || role !== 'admin' || editLocked) return
@@ -513,12 +595,14 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
           className="sandtable-stage"
           data-atmosphere={timeOfDay}
           onDragOver={(event) => {
-            if (!editing || role !== 'admin' || editLocked) return
+            if (stagePhase !== '2d' || !editing || role !== 'admin' || editLocked) return
             event.preventDefault()
             event.dataTransfer.dropEffect = 'copy'
           }}
-          onDrop={handle2DDrop}
+          onDrop={stagePhase === '2d' ? handle2DDrop : undefined}
         >
+          {show2DLayer && (
+          <div className="floorplan-2d-layer" data-visible={show2DVisible}>
           <Stage
             width={size.width}
             height={size.height}
@@ -527,7 +611,8 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
             }}
           >
             <Layer {...view} listening={false}>
-              <Floors plan={plan} width={width} height={height} assets={assets} />
+              <Floors plan={plan} width={width} height={height} assets={assets} timeOfDay={timeOfDay} />
+              <BlueprintAnnotations plan={plan} width={width} height={height} timeOfDay={timeOfDay} />
               {plan.rooms.map((room) => (
                 <LampGlows key={room.id} room={room} lamps={lamps.filter(({ item }) => item.roomId === room.id)} />
               ))}
@@ -538,25 +623,25 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
               {editing && (
                 <>
                   {Array.from({ length: Math.floor(plan.width_cm / gridStep) + 1 }, (_, index) => (
-                    <Line key={'x-' + index} points={[index * gridStep, 0, index * gridStep, plan.height_cm]} stroke="rgba(0,229,255,0.16)" strokeWidth={0.8} />
+                    <Line key={'x-' + index} points={[index * gridStep, 0, index * gridStep, plan.height_cm]} stroke={blueprintTheme.gridMajor} strokeWidth={0.8} />
                   ))}
                   {Array.from({ length: Math.floor(plan.height_cm / gridStep) + 1 }, (_, index) => (
-                    <Line key={'y-' + index} points={[0, index * gridStep, plan.width_cm, index * gridStep]} stroke="rgba(0,229,255,0.16)" strokeWidth={0.8} />
+                    <Line key={'y-' + index} points={[0, index * gridStep, plan.width_cm, index * gridStep]} stroke={blueprintTheme.gridMajor} strokeWidth={0.8} />
                   ))}
                 </>
               )}
 
-              <Walls plan={plan} />
+              <Walls plan={plan} timeOfDay={timeOfDay} />
               {decorativeConsoles.map((c) => (
                 <ConsoleArt key={c.id} x={c.x} y={c.y} w={c.w} h={c.h} rotation={c.rotation} assets={assets} />
               ))}
               {plant && <PlantArt x={(plant.left + plant.right) / 2} y={(plant.top + plant.bottom) / 2} assets={assets} />}
               {plan.dock && robotDevice && (
                 <Group x={plan.dock.x_cm} y={plan.dock.y_cm} rotation={plan.dock.rot_deg}>
-                  <Rect x={-25} y={-19} width={50} height={38} cornerRadius={8}
-                    fill="#d4dad5" stroke="#9eaba4" strokeWidth={1.2}
-                    shadowColor="#343c31" shadowBlur={6} shadowOffsetY={3} shadowOpacity={.25} />
-                  <Rect x={-21} y={-15} width={42} height={8} cornerRadius={3} fill="#f1f3ed" />
+                  <Rect x={-25} y={-19} width={50} height={38} cornerRadius={6}
+                    fill="#dce8fb" stroke="#143884" strokeWidth={1.5}
+                    shadowColor="rgba(2,10,36,0.42)" shadowBlur={8} shadowOffsetY={3} />
+                  <Rect x={-21} y={-15} width={42} height={8} cornerRadius={2} fill="#f2f7ff" stroke="#4f78c4" strokeWidth={1} />
                 </Group>
               )}
             </Layer>
@@ -584,7 +669,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
                     if (stage) stage.container().style.cursor = 'default'
                   }}
                 >
-                  <Door opening={opening} wall={wall} hovered={hoveredOpening === opening.id} />
+                  <Door opening={opening} wall={wall} hovered={hoveredOpening === opening.id} timeOfDay={timeOfDay} />
                 </Group>
               ))}
               {furniture.map((item) => {
@@ -676,8 +761,8 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
             <Layer {...view} listening={false}>
               {roomLabels.map(({ room, readings, box }) => (
                 <Group key={room.id} x={box.left} y={box.top}>
-                  <Text text={room.name} fontSize={17} fontStyle="bold" fill="#20324B" opacity={editing ? 0.9 : 0.6} />
-                  {readings && <Text y={22} text={readings} fontSize={12.5} fill="#365070" opacity={0.75} />}
+                  <Text text={room.name} fontSize={17} fontStyle="bold" fill={blueprintTheme.ink} opacity={editing ? 0.92 : 0.78} />
+                  {readings && <Text y={22} text={readings} fontSize={12.5} fill={blueprintTheme.inkMuted} opacity={0.9} />}
                 </Group>
               ))}
               {labels.map(({ key, box, text, selected, tone }) => {
@@ -697,7 +782,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
                       text={text}
                       fontSize={tone === 'override' ? 10 : colors ? 11 : 14}
                       fontStyle={selected || colors ? 'bold' : 'normal'}
-                      fill={colors?.text ?? (selected ? '#0077FF' : '#253954')}
+                      fill={colors?.text ?? (selected ? blueprintTheme.accent : blueprintTheme.ink)}
                     />
                   </Group>
                 )
@@ -707,6 +792,40 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
               ))}
             </Layer>
           </Stage>
+          </div>
+          )}
+
+          <div
+            className="floorplan-3d-overlay"
+            data-active={view3d}
+            data-handoff={handoffState}
+            aria-hidden={!view3d}
+          >
+            <Suspense fallback={<p className="floorplan-3d-unavailable" role="status">LOADING 3D…</p>}>
+              <Floorplan3DCanvas
+                plan={plan} devices={devices} role={role} robotLocked={editLocked}
+                robotTrack={activeRobotTrack} robotPlan={currentRobotPlan} showOverlay={showOverlay}
+                selectedFurnitureId={selectedFurnitureId} selectedDeviceId={selectedDeviceId}
+                preset={preset} presetRequest={cameraRequest.revision}
+                selectItem={selectItem} toggleOpening={toggleOpening} sendDeviceCommand={sendDeviceCommand}
+                editing={editing} types={types} timeOfDay={timeOfDay} followRobot={followRobot}
+                active={view3d}
+                transition={transition}
+                onTransitionComplete={handleTransitionComplete}
+                onMoveFurniture={(id, x_cm, y_cm, roomId) => updateDraftFurniture(id, roomId !== undefined ? { x_cm, y_cm, roomId } : { x_cm, y_cm })}
+                onDropNewItem={(typeCode, x_cm, y_cm, roomId) => void addItemToRoom(typeCode, roomId, { x_cm, y_cm })}
+                onEnterEdit={() => setMode('edit')}
+                onRotateFurniture={rotateFurniture}
+                onDeleteFurniture={(id) => void removeFurniture(id)}
+                onToggleRobot={() => {
+                  setRightTab('robot')
+                  if (robotRunning || robotState === 'charging') void stopRobotClean()
+                  else void startRobotClean(true)
+                }}
+                onFollowRobotChange={setFollowRobot}
+              />
+            </Suspense>
+          </div>
         </div>
       </div>
       {bottomControls}
