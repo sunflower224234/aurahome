@@ -133,7 +133,7 @@ export interface DeviceProjection {
   updatedAt: string
   name?: string
   furnitureId?: number | null
-  roomId?: number
+  roomId?: number | null
   floorPlanId?: number
   fault?: string | null
 }

@@ -9,8 +9,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import type { DeviceProjection, DeviceType, FloorPlanSnapshot, PlacedFurniture, RobotPlanResponse, RobotTrack, Role, Room, TimeOfDay } from '../../types/smarthome'
 import { ENUM_LABELS, ROBOT_STATE_LABELS } from '../../utils/labels'
 import { playDropSound, playToggleSound } from '../../utils/sound'
-import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
-import { boundsOverlap, furnitureBounds } from '../floorplan/furnitureGeometry'
+import { FURNITURE_MIME, placementRoom, furnitureBounds, snapCoordinate } from '../floorplan/furnitureGeometry'
 import { buildArchitecture } from './architecture3d'
 import type { OpeningHit } from './architecture3d'
 import { createBlueprintSheet } from './blueprintCanvas3d'
@@ -19,7 +18,7 @@ import type { FurnitureHit, PropHit } from './furniture3d'
 import { buildCleaningOverlay } from './cleaningOverlay3d'
 import { attachOrigamiClayAndEdges, rangeProgress } from './origamiTransition3d'
 import { createProceduralPbr } from './proceduralPbr'
-import { TIME_OF_DAY_PRESETS, cmToWorld, coversPoint, createArchEnvironment, disposeScene, polygonBounds, roomAt, visibleBounds } from './sceneHelpers'
+import { TIME_OF_DAY_PRESETS, cmToWorld, createArchEnvironment, disposeScene, polygonBounds, roomAt, visibleBounds } from './sceneHelpers'
 
 export type CameraPresetId = 'overview' | 'living' | 'bedroom' | 'study' | 'top'
 export type CameraPreset = { id: CameraPresetId; room?: Room }
@@ -42,15 +41,15 @@ type Props = {
   toggleOpening: (openingId: string) => Promise<void>
   sendDeviceCommand: (deviceId: string, capability: string, value: boolean | number) => Promise<void>
   editing?: boolean
-  types?: DeviceType[]
+  types: DeviceType[]
   timeOfDay?: TimeOfDay
   followRobot?: boolean
   active?: boolean
   transition?: TransitionRequest | null
   onTransitionComplete?: (mode: TransitionMode, requestId: number) => void
-  onMoveFurniture?: (id: number, x_cm: number, y_cm: number, roomId?: number) => void
-  onDropNewItem?: (typeCode: string, x_cm: number, y_cm: number, roomId: number) => void
-  onEnterEdit?: () => void
+  onMoveFurniture: (id: number, x_cm: number, y_cm: number) => boolean
+  onDropNewItem: (typeCode: string, x_cm: number, y_cm: number, roomId: number) => void
+  onEnterEdit: () => void
   onRotateFurniture?: (id: number) => void
   onDeleteFurniture?: (id: number) => void
   onToggleRobot?: () => void
@@ -63,10 +62,9 @@ type PointerPress = { id: number; x: number; y: number }
 type FurnitureDrag = PointerPress & {
   item: PlacedFurniture
   offset: THREE.Vector3
-  placement: { x: number; y: number; roomId: number }
+  placement: { x: number; y: number }
   moved: boolean
 }
-const FURNITURE_MIME = 'application/x-aurahome-type'
 const MIN_DISTANCE = 4.5
 const MAX_DISTANCE = 18.5
 const FIELD_OF_VIEW = 35
@@ -107,32 +105,6 @@ function monitorAction(props: Props, item: PlacedFurniture) {
     label: lighting ? (value ? '开灯' : '关灯') : (value ? '开启' : '关闭'),
     run: () => void props.sendDeviceCommand(deviceId, 'power', value),
   }
-}
-
-function snapCoordinate(position: number, grid: number, halfSize: number, length: number) {
-  return THREE.MathUtils.clamp(Math.round(position / grid) * grid, halfSize, length - halfSize)
-}
-
-function nearestRoomGridPoint(room: Room, plan: FloorPlanSnapshot, x: number, y: number, halfW: number, halfH: number) {
-  const bounds = polygonBounds(room.polygon)
-  const step = plan.edit_grid_cm || 20
-  const startX = Math.ceil(Math.max(bounds.left, halfW) / step) * step
-  const startY = Math.ceil(Math.max(bounds.top, halfH) / step) * step
-  const endX = Math.min(bounds.right, plan.width_cm - halfW)
-  const endY = Math.min(bounds.bottom, plan.height_cm - halfH)
-  let nearest: FurnitureDrag['placement'] | undefined
-  let distance = Infinity
-  for (let row = startY; row <= endY; row += step) {
-    const vertical = (row - y) ** 2
-    if (vertical >= distance) continue
-    for (let column = startX; column <= endX; column += step) {
-      const score = (column - x) ** 2 + vertical
-      if (score >= distance || !coversPoint(room.polygon, column, row)) continue
-      nearest = { x: column, y: row, roomId: room.id }
-      distance = score
-    }
-  }
-  return nearest
 }
 
 function overheadPlanDestination(
@@ -298,7 +270,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   const architecture = buildArchitecture(plan, guest, pbr)
   const furniture = buildFurniture(plan, pbr, props.types)
   const overlay = buildCleaningOverlay(plan)
-  const blueprint = createBlueprintSheet(plan, guest, timeOfDay, renderer.capabilities.getMaxAnisotropy())
+  const blueprint = createBlueprintSheet(plan, guest, renderer.capabilities.getMaxAnisotropy())
   const origami = attachOrigamiClayAndEdges([architecture.group, furniture.group], plan, guest, timeOfDay)
   scene.add(blueprint.mesh, architecture.group, furniture.group, overlay.group)
   // Three uses the scene IBL gain for implicit maps. Give the glossy finishes
@@ -358,7 +330,6 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     const target = TIME_OF_DAY_PRESETS[requested]
     if (requested !== timeOfDay) {
       timeOfDay = requested
-      blueprint.updateTheme(requested, current().plan ?? plan, guest)
       origami.setTheme(requested)
       remainingMood = 1
       targetPosition.set(...target.sunPosition)
@@ -505,7 +476,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     debugHold = null
     const state = current()
     const activePlan = state.plan ?? plan
-    blueprint.updateTheme(state.timeOfDay ?? timeOfDay, activePlan, guest)
+    blueprint.updatePlan(activePlan)
     origami.setTheme(state.timeOfDay ?? timeOfDay)
 
     const { clientWidth, clientHeight } = host
@@ -616,7 +587,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
         const holdMode: Exclude<TransitionMode, 'none'> = rawMode === 'to-2d' || rawMode === 'to-3d' ? rawMode : 'intro'
         const state = current()
         const activePlan = state.plan ?? plan
-        blueprint.updateTheme(state.timeOfDay ?? timeOfDay, activePlan, guest)
+        blueprint.updatePlan(activePlan)
         origami.setTheme(state.timeOfDay ?? timeOfDay)
         debugHold = { u: introU, mode: holdMode }
         controls.enabled = false
@@ -691,7 +662,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     aimRay(clientX, clientY)
     if (!raycaster.ray.intersectPlane(floor, floorPoint)) return
     const plan = current().plan!
-    const step = plan.edit_grid_cm || 20
+    const step = plan.edit_grid_cm
     const x = snapCoordinate(floorPoint.x * 100 + plan.width_cm / 2, step, 0, plan.width_cm)
     const y = snapCoordinate(floorPoint.z * 100 + plan.height_cm / 2, step, 0, plan.height_cm)
     const room = roomAt(plan.rooms, x, y)
@@ -748,7 +719,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     aimRay(event.clientX, event.clientY)
     if (!raycaster.ray.intersectPlane(floor, floorPoint)) return
     const plan = current().plan!
-    const step = plan.edit_grid_cm || 20
+    const step = plan.edit_grid_cm
     const bounds = furnitureBounds(active.item)
     const rawX = (floorPoint.x + active.offset.x) * 100 + plan.width_cm / 2
     const rawY = (floorPoint.z + active.offset.z) * 100 + plan.height_cm / 2
@@ -756,14 +727,9 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     const halfH = (bounds.bottom - bounds.top) / 2
     const x = snapCoordinate(rawX, step, halfW, plan.width_cm)
     const y = snapCoordinate(rawY, step, halfH, plan.height_cm)
-    const room = roomAt(plan.rooms, x, y)!
-    const target = coversPoint(room.polygon, x, y) ? { x, y, roomId: room.id }
-      : nearestRoomGridPoint(room, plan, x, y, halfW, halfH)
-    if (target) active.placement = target
-    const { x: placedX, y: placedY } = active.placement
-    const footprint = furnitureBounds({ ...active.item, x_cm: placedX, y_cm: placedY })
-    const collides = plan.furniture.some((item) => item.id !== active.item.id && boundsOverlap(footprint, furnitureBounds(item)))
-    furniture.setDragState(active.item.id, placedX, placedY, !collides)
+    active.placement = { x, y }
+    const valid = placementRoom(plan, { ...active.item, x_cm: x, y_cm: y })
+    furniture.setDragState(active.item.id, x, y, Boolean(valid))
   }
 
   function clearDrag() {
@@ -793,8 +759,11 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     if (dropped) updateDrag(event, active)
     clearDrag()
     if (!dropped) return
-    const { item, placement: { x, y, roomId } } = active
-    state.onMoveFurniture?.(item.id, x, y, roomId)
+    const { item, placement: { x, y } } = active
+    if (!state.onMoveFurniture(item.id, x, y)) {
+      furniture.syncPositions(state.plan!)
+      return
+    }
     furniture.triggerBounce(item.id)
     renderer.shadowMap.needsUpdate = true
     playDropSound()
@@ -839,9 +808,9 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     controls.enabled = false
     stopPreset()
     const item = state.plan!.furniture.find(({ id }) => id === hit.furnitureId)!
-    const { x_cm: x, y_cm: y, roomId } = item
+    const { x_cm: x, y_cm: y } = item
     const offset = furniture.getItemPosition(item.id, new THREE.Vector3()).sub(floorPoint)
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, item, offset, placement: { x, y, roomId }, moved: false }
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, item, offset, placement: { x, y }, moved: false }
     press = null
     window.addEventListener('pointermove', onWindowDragMove, true)
     window.addEventListener('pointerup', onWindowDragUp, true)
@@ -942,7 +911,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     setProgress(u, mode = 'intro') {
       const state = current()
       const activePlan = state.plan ?? plan
-      blueprint.updateTheme(state.timeOfDay ?? timeOfDay, activePlan, guest)
+      blueprint.updatePlan(activePlan)
       origami.setTheme(state.timeOfDay ?? timeOfDay)
       activeTransition = null
       debugHold = { u: THREE.MathUtils.clamp(u, 0, 1), mode }
@@ -1139,35 +1108,6 @@ export default function Floorplan3DCanvas(props: Props) {
       runtime.current?.runTransition(transition)
     }
   }, [transition])
-  useEffect(() => {
-    if (!hasGeometry || unavailable || !editing || role !== 'admin' || robotLocked || !types) return
-    const cards = host.current!.closest('.sandtable')
-      ?.querySelectorAll<HTMLButtonElement>(':scope > .furnish-tray .furnish-card')
-    if (!cards?.length) return
-
-    // The sibling FurnishTray renders non-robot types in catalog order.
-    const trayTypes = types.filter(({ type_code }) => type_code !== 'robot')
-    const listeners = new AbortController()
-    cards.forEach((card, index) => {
-      const typeCode = trayTypes[index].type_code
-      card.draggable = !card.disabled
-      card.addEventListener('dragstart', (event) => {
-        const transfer = event.dataTransfer
-        if (!transfer || card.disabled) {
-          event.preventDefault()
-          return
-        }
-        transfer.effectAllowed = 'copy'
-        transfer.setData(FURNITURE_MIME, typeCode)
-        transfer.setData('text/plain', typeCode)
-      }, { signal: listeners.signal })
-    })
-    return () => {
-      listeners.abort()
-      cards.forEach((card) => card.removeAttribute('draggable'))
-    }
-  }, [editing, hasGeometry, robotLocked, role, types, unavailable])
-
   const onDragOver = (event: DragEvent<HTMLDivElement>) => {
     if (!runtime.current || !canEdit(props)) return
     const { dataTransfer } = event
@@ -1180,14 +1120,11 @@ export default function Floorplan3DCanvas(props: Props) {
     if (!runtime.current || !canEdit(props)) return
     event.preventDefault()
     const typeCode = event.dataTransfer.getData(FURNITURE_MIME) || event.dataTransfer.getData('text/plain')
-    const store = useSmartHomeStore.getState()
-    const catalog = types ?? store.types
-    if (!typeCode || typeCode === 'robot' || !catalog.some((type) => type.type_code === typeCode)) return
+    if (!typeCode || typeCode === 'robot' || !types.some((type) => type.type_code === typeCode)) return
     const position = runtime.current.dropPosition(event.clientX, event.clientY)
     if (!position) return
     const { x, y, roomId } = position
-    if (onDropNewItem) onDropNewItem(typeCode, x, y, roomId)
-    else void store.addItemToRoom(typeCode, roomId, { x_cm: x, y_cm: y })
+    onDropNewItem(typeCode, x, y, roomId)
   }
 
   if (!hasGeometry) return null
@@ -1207,7 +1144,7 @@ export default function Floorplan3DCanvas(props: Props) {
             <button type="button" data-danger disabled={!onDeleteFurniture} onClick={() => onDeleteFurniture?.(item.id)}>删除</button>
           </> : <>
             {action && <button type="button" onClick={action.run}>{action.label}</button>}
-            {canEnterEdit && <button type="button" onClick={onEnterEdit ?? (() => useSmartHomeStore.getState().setMode('edit'))}>移动</button>}
+            {canEnterEdit && <button type="button" onClick={onEnterEdit}>移动</button>}
           </>}
         </>}
       </div>

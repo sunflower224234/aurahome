@@ -43,17 +43,14 @@ function logReason(reason: string, envRules: RuleItem[]): string {
 }
 
 export function ScenesPanel() {
-  const {
-    role,
-    devices,
-    envRules,
-    scenes,
-    sceneRuns,
-    envSeason,
-    envOutdoorTemp,
-    triggerScene,
-    updateEnvContext,
-  } = useSmartHomeStore()
+  const role = useSmartHomeStore((s) => s.role)
+  const devices = useSmartHomeStore((s) => s.devices)
+  const envRules = useSmartHomeStore((s) => s.envRules)
+  const scenes = useSmartHomeStore((s) => s.scenes)
+  const sceneRuns = useSmartHomeStore((s) => s.sceneRuns)
+  const envSeason = useSmartHomeStore((s) => s.envSeason)
+  const envOutdoorTemp = useSmartHomeStore((s) => s.envOutdoorTemp)
+  const { triggerScene, updateEnvContext } = useSmartHomeStore.getState()
 
   if (role === 'guest') {
     return <div className="p-4 text-[13px] font-semibold text-(--text-secondary)">访客受限</div>
@@ -68,6 +65,7 @@ export function ScenesPanel() {
             <button
               key={s}
               type="button"
+              disabled={role !== 'admin'}
               aria-pressed={envSeason === s}
               onClick={() => void updateEnvContext({ season: s })}
             >
@@ -80,6 +78,7 @@ export function ScenesPanel() {
           <span className="p3-metric-sm">{envOutdoorTemp}°C</span>
         </div>
         <RangeSlider
+          disabled={role !== 'admin'}
           aria-label="室外温度"
           min={-5}
           max={42}
@@ -101,6 +100,7 @@ export function ScenesPanel() {
               </div>
               <button
                 type="button"
+                disabled={!sc.enabled}
                 onClick={(event) => {
                   triggerP3RSparks(event.clientX, event.clientY)
                   triggerP3RTransition('glass-shatter', sc.name.toUpperCase(), 'SCENE')
@@ -148,16 +148,24 @@ export function ScenesPanel() {
 }
 
 export function EnvPanel() {
-  const { role, devices, envSamples, envRules, envLogs, updateEnvContext, updateEnvRuleThreshold } = useSmartHomeStore()
-  const [luxDraft, setLuxDraft] = useState<string>('')
+  const role = useSmartHomeStore((s) => s.role)
+  const devices = useSmartHomeStore((s) => s.devices)
+  const envSamples = useSmartHomeStore((s) => s.envSamples)
+  const envRules = useSmartHomeStore((s) => s.envRules)
+  const envLogs = useSmartHomeStore((s) => s.envLogs)
+  const { updateEnvContext, updateEnvRuleThreshold } = useSmartHomeStore.getState()
+  const [luxDraft, setLuxDraft] = useState('')
+  const [luxId, setLuxId] = useState<number>()
 
   if (role === 'guest') {
     return <div className="p-4 text-[13px] font-semibold text-(--text-secondary)">访客受限</div>
   }
 
   const sampleList = Object.values(envSamples)
-  const luxRule = envRules.find((r) => r.condition_config.some((c) => c.metric === 'illuminance'))
-  const currentLuxThreshold = luxRule?.condition_config.find((c) => c.metric === 'illuminance')?.value
+  const luxRules = envRules.filter((r) => r.condition_config.some((c) => c.metric === 'illuminance'))
+  const luxRule = luxRules.find((r) => r.id === luxId) ?? luxRules[0]
+  const luxCondition = luxRule?.condition_config.find((c) => c.metric === 'illuminance')
+  const operators = { lt: '<', lte: '≤', gt: '>', gte: '≥', eq: '=', ne: '≠' }
 
   return (
     <div className="automation-panel">
@@ -188,6 +196,7 @@ export function EnvPanel() {
                     </span>
                     <button
                       type="button"
+                      disabled={role !== 'admin'}
                       onClick={() => void updateEnvContext({ sensor: { sensorId: s.sensorId, offline: !stale } })}
                       className="glass-btn-secondary sensor-offline"
                       data-tone={stale ? 'danger' : undefined}
@@ -201,6 +210,7 @@ export function EnvPanel() {
                     <button
                       type="button"
                       aria-pressed={s.value}
+                      disabled={role !== 'admin'}
                       onClick={() => void updateEnvContext({ sensor: { sensorId: s.sensorId, value: true } })}
                     >
                       有人
@@ -208,6 +218,7 @@ export function EnvPanel() {
                     <button
                       type="button"
                       aria-pressed={!s.value}
+                      disabled={role !== 'admin'}
                       onClick={() => void updateEnvContext({ sensor: { sensorId: s.sensorId, value: false } })}
                     >
                       无人
@@ -215,6 +226,7 @@ export function EnvPanel() {
                   </div>
                 ) : (
                   <RangeSlider
+                    disabled={role !== 'admin'}
                     aria-label={s.metric}
                     min={s.metric === 'temperature' ? 12 : s.metric === 'humidity' ? 20 : 0}
                     max={s.metric === 'temperature' ? 38 : s.metric === 'humidity' ? 95 : 300}
@@ -232,27 +244,33 @@ export function EnvPanel() {
         </div>
       </div>
 
-      {luxRule && (
+      {luxCondition && (
         <div className="glass-well space-y-2 p-3">
           <div className="flex items-center justify-between gap-2 text-[12px]">
-            <span className="p3-section-title">光照联动</span>
+            {luxRules.length > 1 ? (
+              <select aria-label="光照规则" className="glass-field max-w-36" value={luxRule.id}
+                onChange={(event) => { setLuxId(Number(event.target.value)); setLuxDraft('') }}>
+                {luxRules.map((rule) => <option key={rule.id} value={rule.id}>{rule.name}</option>)}
+              </select>
+            ) : <span className="p3-section-title">{luxRule.name}</span>}
             <span className="text-[11px] tabular-nums text-(--accent-primary)">
-              &lt; {String(currentLuxThreshold)} lx → 落地灯
+              {operators[luxCondition.op]} {String(luxCondition.value)} lx
             </span>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <input
+          {role === 'admin' && <div className="flex flex-wrap gap-2">
+            <input aria-label="光照阈值"
               type="number"
-              placeholder={String(currentLuxThreshold ?? 80)}
+              placeholder={String(luxCondition.value)}
+              min={0}
               value={luxDraft}
               onChange={(e) => setLuxDraft(e.target.value)}
               className="glass-field w-20 px-2 py-1 text-[12px] tabular-nums"
             />
             <button
               type="button"
+              disabled={!luxDraft || Number(luxDraft) < 0}
               onClick={() => {
-                const n = Number(luxDraft || 120)
-                if (!Number.isNaN(n)) void updateEnvRuleThreshold(luxRule, 'illuminance', n)
+                void updateEnvRuleThreshold(luxRule, 'illuminance', Number(luxDraft))
               }}
               className="glass-btn-primary"
             >
@@ -260,12 +278,12 @@ export function EnvPanel() {
             </button>
             <button
               type="button"
-              onClick={() => void updateEnvRuleThreshold(luxRule, 'illuminance', 120)}
+              onClick={() => { setLuxDraft(''); void updateEnvRuleThreshold(luxRule, 'illuminance', 120) }}
               className="glass-btn-secondary"
             >
               120 lx
             </button>
-          </div>
+          </div>}
         </div>
       )}
 
@@ -302,29 +320,31 @@ export function EnvPanel() {
 }
 
 export function RobotPanel() {
-  const {
-    role,
-    devices,
-    floorplan,
-    robotPlan,
-    robotTracks,
-    robotStarting,
-    planRobotClean,
-    startRobotClean,
-    stopRobotClean,
-    returnRobotToDock,
-  } = useSmartHomeStore()
+  const role = useSmartHomeStore((s) => s.role)
+  const devices = useSmartHomeStore((s) => s.devices)
+  const floorplan = useSmartHomeStore((s) => s.floorplan)
+  const robotPlan = useSmartHomeStore((s) => s.robotPlan)
+  const robotTracks = useSmartHomeStore((s) => s.robotTracks)
+  const robotStarting = useSmartHomeStore((s) => s.robotStarting)
+  const { planRobotClean, startRobotClean, stopRobotClean, returnRobotToDock } = useSmartHomeStore.getState()
 
   if (role === 'guest') return <div className="p-4 text-[13px] font-semibold text-(--text-secondary)">访客受限</div>
 
   const robotDevice = Object.values(devices).find((device) => device.type_code === 'robot')
-  const track = robotDevice ? robotTracks[robotDevice.deviceId] : Object.values(robotTracks)[0]
-  const pose = track?.pose.floorPlanId === floorplan?.id && track?.pose.plan_revision === floorplan?.plan_revision ? track?.pose : undefined
-  const battery = pose?.battery ?? robotDevice?.current_state?.battery ?? 100
-  const reachable = robotPlan?.reachableTargetCellCount ?? 0
-  const cleanedCount = robotPlan && pose?.taskId !== robotPlan.taskId ? 0 : track?.cleanedCells.length ?? 0
-  const coveragePct = reachable > 0 ? Math.min(100, Math.round((cleanedCount / reachable) * 100)) : 0
+  if (!robotDevice || !floorplan) return <div className="p-4 text-[13px] text-(--text-secondary)">当前户型未配置扫地机器人</div>
+  const track = robotTracks[robotDevice.deviceId]
+  const pose = track?.pose.floorPlanId === floorplan.id && track.pose.plan_revision === floorplan.plan_revision ? track.pose : undefined
+  const battery = pose ? pose.battery : robotDevice.current_state.battery
   const isRunning = Boolean(pose && ['cleaning', 'returning', 'charging'].includes(pose.state))
+  const preview = robotPlan && robotPlan.taskId !== pose?.taskId && !isRunning
+  const reachable = robotPlan && (preview || robotPlan.taskId === pose?.taskId) ? robotPlan.reachableTargetCellCount : 0
+  const cleanedCount = pose && !preview ? track.cleanedCells.length : 0
+  const coveragePct = reachable > 0 ? Math.min(100, Math.round((cleanedCount / reachable) * 100)) : 0
+  const cell = (cm: number) => Math.floor(cm / floorplan.robot_grid_cm)
+  const dock = floorplan.dock
+  const stoppedAway = pose?.state === 'completed' && dock &&
+    (cell(pose.x) !== cell(dock.x_cm) || cell(pose.y) !== cell(dock.y_cm))
+  const canRecall = pose?.state === 'cleaning' || stoppedAway
 
   return (
     <div className="automation-panel">
@@ -334,7 +354,7 @@ export function RobotPanel() {
             <Bot className="h-4 w-4 text-(--accent-primary)" /> 扫地机器人
           </span>
           <span className="glass-status text-(--accent-primary)">
-            {ROBOT_STATE_LABELS[pose?.state ?? 'standby']}
+            {preview ? '路线预览' : stoppedAway ? '已停止' : ROBOT_STATE_LABELS[pose?.state ?? 'standby']}
           </span>
         </div>
 
@@ -350,13 +370,13 @@ export function RobotPanel() {
           <div className="glass-well px-1 py-2">
             <div className="text-[10px] text-(--text-secondary)">目标格</div>
             <div className="p3-metric-sm mt-1 text-(--accent-primary)">
-              {robotPlan ? reachable : '—'}
+              {reachable || '—'}
             </div>
           </div>
           <div className="glass-well px-1 py-2">
-            <div className="text-[10px] text-(--text-secondary)">进度</div>
+            <div className="text-[10px] text-(--text-secondary)">{reachable ? '进度' : '已扫格数'}</div>
             <div className="p3-metric-sm mt-1 text-(--success)">
-              {robotPlan ? `${coveragePct}%` : `${cleanedCount}`}
+              {reachable ? `${coveragePct}%` : cleanedCount}
             </div>
           </div>
         </div>
@@ -365,6 +385,7 @@ export function RobotPanel() {
       <div className="space-y-2">
         <button
           type="button"
+          disabled={isRunning || robotStarting}
           onClick={() => void planRobotClean(null)}
           className="glass-btn-secondary w-full"
         >
@@ -374,7 +395,7 @@ export function RobotPanel() {
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            disabled={isRunning || robotStarting || !robotDevice || !floorplan}
+            disabled={isRunning || robotStarting}
             onClick={() => void startRobotClean()}
             className="glass-btn-primary"
           >
@@ -382,7 +403,7 @@ export function RobotPanel() {
           </button>
           <button
             type="button"
-            disabled={!isRunning}
+            disabled={!canRecall || robotStarting}
             onClick={() => void returnRobotToDock()}
             className="glass-btn-secondary"
           >
@@ -410,6 +431,8 @@ export function RobotPanel() {
               <button
                 key={r.id}
                 type="button"
+                disabled={isRunning || robotStarting}
+                aria-pressed={robotPlan?.targetRoomId === r.id}
                 onClick={() => void planRobotClean(r.id)}
                 className="glass-btn-secondary"
               >

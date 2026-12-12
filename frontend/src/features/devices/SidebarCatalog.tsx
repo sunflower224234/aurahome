@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { AirVent, Armchair, Blinds, Bot, Lamp, Search, SlidersHorizontal } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { DeviceProjection } from '../../types/smarthome'
@@ -9,20 +9,37 @@ import { playP3RBladeTick } from '../../utils/sound'
 const DEVICE_ICONS = { lamp: Lamp, ac: AirVent, curtain: Blinds, robot: Bot }
 
 export function SidebarCatalog() {
+  const role = useSmartHomeStore((s) => s.role)
+  const mode = useSmartHomeStore((s) => s.mode)
+  const planSaving = useSmartHomeStore((s) => s.planSaving)
+  const floorplan = useSmartHomeStore((s) => s.floorplan)
+  const types = useSmartHomeStore((s) => s.types)
+  const devices = useSmartHomeStore((s) => s.devices)
+  const robotTracks = useSmartHomeStore((s) => s.robotTracks)
+  const robotStarting = useSmartHomeStore((s) => s.robotStarting)
+  const filterRoomId = useSmartHomeStore((s) => s.filterRoomId)
+  const searchQuery = useSmartHomeStore((s) => s.searchQuery)
+  const selectedDeviceId = useSmartHomeStore((s) => s.selectedDeviceId)
+  const selectedFurnitureId = useSmartHomeStore((s) => s.selectedFurnitureId)
   const {
-    role, mode, setMode, planSaving, floorplan, types, devices, robotTracks, robotStarting, filterRoomId, searchQuery,
-    selectedDeviceId, selectedFurnitureId, setFilterRoom, setSearchQuery, selectItem,
-    sendDeviceCommand, startRobotClean, stopRobotClean, setRightTab,
-  } = useSmartHomeStore()
+    setMode, setFilterRoom, setSearchQuery, selectItem, sendDeviceCommand, startRobotClean,
+    stopRobotClean, setRightTab,
+  } = useSmartHomeStore.getState()
 
+  const [typeFilter, setTypeFilter] = useState('')
   const rooms = floorplan?.rooms ?? []
+  const roomByItem = new Map(floorplan?.furniture.map((item) => [item.id, item.roomId]))
   const deviceList = Object.values(devices)
+  const typeCodes = new Set(deviceList.map((device) => device.type_code))
+  const availableTypes = types.filter((type) => typeCodes.has(type.type_code))
+  const activeType = typeCodes.has(typeFilter) ? typeFilter : undefined
   const query = searchQuery.trim().toLowerCase()
   const groups = [...rooms, { id: null, name: '未分配' }].map(({ id, name }) => ({
     id,
     name,
     devices: deviceList.filter((device) => {
-      const roomId = floorplan?.furniture.find((item) => item.id === device.furnitureId)?.roomId ?? device.roomId
+      if (activeType && device.type_code !== activeType) return false
+      const roomId = device.furnitureId == null ? device.roomId : roomByItem.get(device.furnitureId)
       const matchesRoom = id === null ? !rooms.some((room) => room.id === roomId) : roomId === id
       return matchesRoom && (device.name ?? device.deviceId).toLowerCase().includes(query)
     }),
@@ -134,7 +151,7 @@ export function SidebarCatalog() {
         <span className="p3-count-tag">{runningCount} ON</span>
       </header>
       <div className="space-y-2 px-3 pt-2.5 pb-2">
-        <label className="glass-well catalog-search">
+        <div className="glass-well catalog-search">
           <Search className="size-3.5 shrink-0 text-(--text-secondary)" aria-hidden="true" />
           <input
             value={searchQuery}
@@ -143,7 +160,12 @@ export function SidebarCatalog() {
             placeholder="搜索"
             className="min-w-0 w-full bg-transparent text-xs outline-none placeholder:text-(--text-secondary)"
           />
-        </label>
+          <select aria-label="设备类型筛选" value={activeType ?? ''} onChange={(event) => setTypeFilter(event.target.value)}
+            className="max-w-22 cursor-pointer bg-transparent text-[11px] font-bold">
+            <option value="">全部类型</option>
+            {availableTypes.map((t) => <option key={t.type_code} value={t.type_code}>{t.display_name}</option>)}
+          </select>
+        </div>
         {rooms.length > 0 && (
           <div className="flex flex-wrap gap-1" aria-label="房间">
             {[{ id: null, name: '全屋' }, ...rooms].map(({ id, name }) => (

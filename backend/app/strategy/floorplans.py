@@ -12,11 +12,12 @@ from shapely.ops import unary_union
 from ..control.errors import DemoError
 from ..data.repository import Repository, Row, Store
 from .audit import record_log
-from .contracts import FloorplanCreate, FloorplanSave, Furniture, FurnitureImport, FurnitureWrite, RoomCreate
+from .contracts import (
+    ACTIVE, DeviceCreate, FloorplanCreate, FloorplanSave, Furniture, FurnitureImport, FurnitureWrite, RoomCreate,
+)
+from .devices import DeviceService
 from .errors import denied, require
 from .permissions import Actor
-
-ACTIVE = ("cleaning", "returning", "charging")
 
 
 def xy(point: Row) -> tuple[float, float]:
@@ -199,7 +200,7 @@ def validate_geometry(repo: Repository, data: Row) -> None:
         invalid("充电桩越出图幅。")
 
 
-def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) -> None:
+def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) -> dict[int, int]:
     existing_rooms = {room["id"]: room for room in current["rooms"]}
     existing_items = {item["id"]: item for item in current["furniture"]}
     room_ids = unique(data["rooms"], "房间")
@@ -215,6 +216,10 @@ def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) ->
             invalid("设备绑定须通过设备接口修改。", furnitureId=key)
         if device_id is not None and item["type_code"] != existing_items[key]["type_code"]:
             invalid("已绑定设备的家具不能更换类型。", furnitureId=key)
+    # Moving a bound device can change guest visibility. Discard events under the old permissions.
+    if any(item["deviceId"] and item_ids[key]["roomId"] != item["roomId"]
+           for key, item in existing_items.items() if key in item_ids):
+        repo.invalidate_stream()
     for key in existing_items.keys() - item_ids.keys():
         if existing_items[key]["deviceId"] is not None:
             invalid("请先解除家具的设备绑定。", furnitureId=key)
@@ -229,12 +234,13 @@ def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) ->
         else:
             repo.update("room", key, **fields)
             mapped[key] = key
+    created_items = {}
     for item in data["furniture"]:
         key = item["id"]
         fields = {name: value for name, value in item.items() if name not in {"id", "roomId", "deviceId"}}
         fields["room_id"] = mapped[item["roomId"]]
         if key < 0:
-            repo.add("furniture_instance", **fields)
+            created_items[key] = repo.add("furniture_instance", **fields)["id"]
         else:
             repo.update("furniture_instance", key, **fields)
     for key in existing_rooms.keys() - room_ids.keys():
@@ -243,11 +249,13 @@ def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) ->
                 or any(sensor["room_id"] == key for sensor in sensors.values())):
             invalid("房间仍关联设备、传感器或规则。", roomId=key)
         repo.delete("room", id=key)
+    return created_items
 
 
 class FloorplanService:
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, devices: DeviceService):
         self.store = store
+        self.devices = devices
 
     def list(self, role: str) -> list[Row]:
         with self.store.transaction() as repo:
@@ -316,18 +324,43 @@ class FloorplanService:
             invalid("请求体户型 ID 与路径不一致。", floorPlanId=plan_id)
         with self.store.transaction(write=True) as repo:
             plan = require(repo, "floor_plan", plan_id)
-            saved = self.commit(repo, plan, body.plan_revision, body.model_dump())
+            data = body.model_dump(exclude={"newDevices", "detachDeviceIds"})
+            current = snapshot(repo, plan)
+            self.check_edit(repo, plan, body.plan_revision, data)
+            remaining = {item.id for item in body.furniture}
+            removed = {item["deviceId"]: item for item in current["furniture"]
+                       if item["deviceId"] and item["id"] not in remaining}
+            if set(body.detachDeviceIds) != removed.keys():
+                invalid("移除已绑定的家具须明确确认解绑设备。")
+            for device_id, item in removed.items():
+                if item["type_code"] == "robot":
+                    invalid("请保留扫地机器人和充电桩。")
+                self.devices.detach(repo, actor, device_id, item["roomId"])
+                item["deviceId"] = None
+            ids = persist_geometry(repo, plan_id, current, data)
+            for binding in body.newDevices:
+                if binding.furnitureId not in ids:
+                    invalid("绑定目标须为本次新增的家具。")
+                furniture_id = ids[binding.furnitureId]
+                item = require(repo, "furniture_instance", furniture_id)
+                self.devices.create_in_transaction(repo, actor, DeviceCreate(
+                    deviceId=binding.deviceId, furnitureId=furniture_id, type_code=item["type_code"], name=item["name"],
+                ))
+            saved = self.finish_edit(repo, plan, data)
             record_log(repo, category="floorplan", action="floorplan_save", target=str(plan_id),
                        detail=f"保存户型「{body.name}」的第 {saved['plan_revision']} 版。",
                        actor=actor.identity, role=actor.role)
             return saved
 
-    def commit(self, repo: Repository, plan: Row, revision: int, data: Row) -> Row:
+    @staticmethod
+    def check_edit(repo: Repository, plan: Row, revision: int, data: Row) -> None:
         check_lock(repo, plan["id"])
         check_revision(plan, revision)
         validate_geometry(repo, data)
-        persist_geometry(repo, plan["id"], snapshot(repo, plan), data)
-        updated = repo.update("floor_plan", plan["id"], plan_revision=revision + 1, **self.plan_fields(data))
+
+    def finish_edit(self, repo: Repository, plan: Row, data: Row) -> Row:
+        updated = repo.update("floor_plan", plan["id"], plan_revision=plan["plan_revision"] + 1,
+                              **self.plan_fields(data))
         return snapshot(repo, updated)
 
     def list_furniture(
@@ -377,7 +410,10 @@ class FloorplanService:
                                 "deviceId": original["deviceId"] if original else None})
                 revision = body.plan_revision
             previous_ids = {item["id"] for item in data["furniture"]}
-            saved = self.commit(repo, plan, revision, {**data, "furniture": changed})
+            next_plan = {**data, "furniture": changed}
+            self.check_edit(repo, plan, revision, next_plan)
+            persist_geometry(repo, plan["id"], data, next_plan)
+            saved = self.finish_edit(repo, plan, next_plan)
             if body is None:
                 record_log(repo, category="floorplan", action="furniture_delete", target=str(item_id),
                            detail=f"删除家具「{old['name']}」。", actor=actor.identity, role=actor.role)
@@ -397,8 +433,10 @@ class FloorplanService:
             current = snapshot(repo, plan)
             items = [{**item.model_dump(), "id": -index, "deviceId": None}
                      for index, item in enumerate(body.furniture, 1)]
-            saved = self.commit(repo, plan, body.plan_revision,
-                                {**current, "furniture": [*current["furniture"], *items]})
+            data = {**current, "furniture": [*current["furniture"], *items]}
+            self.check_edit(repo, plan, body.plan_revision, data)
+            persist_geometry(repo, plan["id"], current, data)
+            saved = self.finish_edit(repo, plan, data)
             record_log(repo, category="floorplan", action="furniture_import", target=str(plan["id"]),
                        detail=f"向户型「{plan['name']}」导入 {len(items)} 件家具。", actor=actor.identity, role=actor.role)
             return {"floorPlanId": plan["id"], "plan_revision": saved["plan_revision"],

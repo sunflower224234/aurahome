@@ -1,13 +1,14 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import type { FloorPlanSnapshot, Point, Room, TimeOfDay } from '../../types/smarthome'
+import type { FloorTextureKey } from '../floorplan/pbrAssets'
 import type { Bounds } from '../floorplan/furnitureGeometry'
 
 export { designWindows } from '../floorplan/furnitureGeometry'
 export { roomFloorAssetKey } from '../floorplan/pbrAssets'
 
 type PlanSize = Pick<FloorPlanSnapshot, 'width_cm' | 'height_cm'>
-export type FloorTextureKey = 'floor_oak' | 'floor_carpet' | 'floor_tile'
+export type { FloorTextureKey }
 
 const FLOOR_FALLBACK_COLORS: Record<FloorTextureKey, string> = {
   floor_oak: '#e2d0b4',

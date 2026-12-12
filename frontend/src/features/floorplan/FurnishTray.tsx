@@ -5,7 +5,8 @@ import type { Room } from '../../types/smarthome'
 import { triggerP3RSparks } from '../../utils/p3rMotion'
 import { playP3RBladeTick } from '../../utils/sound'
 
-const FURNITURE_MIME = 'application/x-aurahome-type'
+import { FURNITURE_MIME } from './furnitureGeometry'
+
 const furnitureIcons = { sofa: Sofa, bed: BedDouble, table: Table2, lamp: Lamp, ac: AirVent, curtain: Blinds, humidifier: Droplets }
 const categoryIcons = { furniture: Armchair, lighting: Lamp, appliance: Cpu, sensor: Cpu }
 
@@ -16,7 +17,9 @@ interface Props {
 }
 
 export function FurnishTray({ rooms, disabled, onOpenAddType }: Props) {
-  const { types, filterRoomId, addItemToRoom } = useSmartHomeStore()
+  const types = useSmartHomeStore((s) => s.types)
+  const filterRoomId = useSmartHomeStore((s) => s.filterRoomId)
+  const { addItemToRoom } = useSmartHomeStore.getState()
   const [roomId, setRoomId] = useState(filterRoomId)
   const room = rooms.find((item) => item.id === roomId) ?? rooms[0]
 

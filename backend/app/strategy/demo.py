@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from ..control.commands import CommandControl, Receipt, command_payload, find_command, project_device, validate_command
 from ..control.errors import DemoError
-from ..control.stream import StateStream, snapshot_required
+from ..control.stream import StateStream
 from ..control.telemetry import TelemetryControl
 from ..data.repository import Repository, Row, Store, timestamp
 from ..data.seed import reset_demo
@@ -29,8 +29,8 @@ class Demo:
         self.override_minutes = override_minutes
         self.auth = AuthService(store)
         self.audit = AuditService(store)
-        self.floorplans = FloorplanService(store)
         self.devices = DeviceService(store, control)
+        self.floorplans = FloorplanService(store, self.devices)
         self.automation = AutomationService(store, control, telemetry)
         self.robots = RobotService(store, telemetry, low_battery)
         self.generation = 0
@@ -121,8 +121,8 @@ class Demo:
         async for item in self.stream.subscribe(cursor):
             actor = self.auth.authenticate(token)
             if actor.role == "guest" and not self.guest_event_visible(actor, item):
-                # The shared cursor cannot skip a private event without a new snapshot.
-                raise snapshot_required()
+                # The stream advances its own cursor. Guests only receive authorized events.
+                continue
             yield item
 
     def guest_event_visible(self, actor: Actor, item: Row) -> bool:

@@ -11,10 +11,15 @@ const SCENE_BUTTONS = [
 ] as const
 
 export function SceneDock({ hasOverlay, showOverlay, robotRunning }: { hasOverlay: boolean; showOverlay: boolean; robotRunning: boolean }) {
+  const role = useSmartHomeStore((s) => s.role)
+  const scenes = useSmartHomeStore((s) => s.scenes)
+  const lastSceneKey = useSmartHomeStore((s) => s.lastSceneKey)
+  const floorplan = useSmartHomeStore((s) => s.floorplan)
+  const devices = useSmartHomeStore((s) => s.devices)
+  const robotStarting = useSmartHomeStore((s) => s.robotStarting)
   const {
-    role, scenes, lastSceneKey, floorplan, devices, robotStarting,
     setShowRobotOverlay, triggerScene, startRobotClean, stopRobotClean, setRightTab,
-  } = useSmartHomeStore()
+  } = useSmartHomeStore.getState()
   const robot = Object.values(devices).find((device) => device.type_code === 'robot')
   if (role === 'guest') return null
 

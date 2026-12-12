@@ -234,6 +234,99 @@ def test_full_blank_reset_geometry_and_atomic_furniture_import(client):
     assert len(expect(client.get("/api/devices"))) == 8
 
 
+def test_blank_room_editor_atomic_binding_and_detach(client):
+    expect(client.post("/api/demo/reset", json={"preset": "blank"}))
+    polygon = [{"x_cm": x, "y_cm": y} for x, y in [(0, 0), (800, 0), (800, 560), (0, 560)]]
+    body = {"name": "新建空白演练户型", "width_cm": 800, "height_cm": 560,
+            "rooms": [{"id": 1, "name": "新建客厅", "polygon": polygon}]}
+    error(client.post("/api/floorplans", json=body), 422, "INVALID_GEOMETRY")
+    body["rooms"][0]["id"] = -1
+    plan = expect(client.post("/api/floorplans", json=body), 201)
+    path = f"/api/floorplans/{plan['id']}"
+    room_id = plan["rooms"][0]["id"]
+    assert room_id > 0
+    lamp = {"id": -1, "roomId": room_id, "type_code": "lamp", "name": "新灯",
+            "x_cm": 120, "y_cm": 120, "w_cm": 24, "h_cm": 24}
+    draft = {**plan, "furniture": [lamp, {**lamp, "id": -2, "x_cm": 250}],
+             "newDevices": [{"furnitureId": -1, "deviceId": "desk-lamp"},
+                            {"furnitureId": -2, "deviceId": "desk-lamp"}]}
+    before = expect(client.get("/api/state/snapshot"))
+    error(client.put(path, json=draft), 409, "DEVICE_EXISTS")
+    assert expect(client.get(path)) == plan
+    assert expect(client.get("/api/state/snapshot")) == before
+    draft["newDevices"][1]["deviceId"] = "desk-lamp-2"
+    saved = expect(client.put(path, json=draft))
+    assert saved["plan_revision"] == 2
+    assert [item["deviceId"] for item in saved["furniture"]] == ["desk-lamp", "desk-lamp-2"]
+    error(client.put(path, json=draft), 409, "PLAN_REVISION_MISMATCH")
+    expect(command(client, "desk-lamp", "power", True, "draft-on"), 202)
+    assert result(client, "draft-on")["status"] == "success"
+    removed = {**saved, "furniture": saved["furniture"][1:]}
+    error(client.put(path, json=removed), 422, "INVALID_GEOMETRY")
+    assert expect(client.get(path)) == saved
+    removed["detachDeviceIds"] = ["desk-lamp"]
+    login(client, "member")
+    error(client.put(path, json=removed), 403, "FORBIDDEN")
+    login(client)
+    assert expect(client.put(path, json=removed))["plan_revision"] == 3
+    retained = expect(client.get("/api/devices/desk-lamp"))
+    assert retained["furnitureId"] is None and retained["roomId"] == room_id
+    assert retained["current_state"]["power"] is True
+    assert expect(client.get("/api/devices/desk-lamp/state-logs"))[0]["value"] is True
+
+
+def test_moving_bound_lamp_to_private_room_invalidates_public_view(client):
+    plan = expect(client.get("/api/floorplans/1"))
+    lamp = next(item for item in plan["furniture"] if item["deviceId"] == LAMP)
+    lamp.update(roomId=102, x_cm=650, y_cm=70)
+    cursor = expect(client.get("/api/state/snapshot"))["seq"]
+    expect(client.put("/api/floorplans/1", json=plan))
+    login(client, "guest")
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect(f"/ws/state?afterSeq={cursor}") as socket:
+            socket.receive_json()
+    assert (closed.value.code, closed.value.reason) == (4409, "SNAPSHOT_REQUIRED")
+    refreshed = expect(client.get("/api/state/snapshot"))
+    assert all(device["deviceId"] != LAMP for device in refreshed["devices"])
+    error(client.get(f"/api/devices/{LAMP}"), 403, "FORBIDDEN")
+
+
+def test_socket_rejects_invalid_tab_session_even_with_admin_cookie(client):
+    login(client)
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/ws/state?afterSeq=0", subprotocols=["aurahome", "bearer.invalid"]) as socket:
+            socket.receive_json()
+    assert closed.value.code == 4401
+
+
+def test_guest_stream_skips_private_events_and_keeps_public_updates(client):
+    guest = login(client, "guest")
+    admin = login(client)
+    cursor = expect(client.get("/api/state/snapshot"))["seq"]
+    protocols = ["aurahome", f"bearer.{guest['token']}"]
+    with client.websocket_connect(f"/ws/state?afterSeq={cursor}", subprotocols=protocols) as socket:
+        assert socket.accepted_subprotocol == "aurahome"
+        for device_id in [BEDROOM_LAMP, LAMP]:
+            request_id = f"admin-{device_id}"
+            expect(client.post(f"/api/devices/{device_id}/commands", headers=bearer(admin), json={
+                "requestId": request_id, "deviceId": device_id, "capability": "power", "value": True,
+            }), 202)
+            wait_for(lambda: expect(client.get(f"/api/commands/{request_id}", headers=bearer(admin)))["status"] == "success")
+        expect(client.post(f"/api/devices/{LAMP}/commands", headers=bearer(guest), json={
+            "requestId": "visible-result", "deviceId": LAMP, "capability": "brightness", "value": 80,
+        }), 202)
+        for _ in range(30):
+            frame = socket.receive_json()
+            assert frame["seq"] > cursor
+            cursor = frame["seq"]
+            assert frame["entityId"] != BEDROOM_LAMP
+            if frame["type"] == "command_result":
+                assert frame["payload"]["requestId"] == "visible-result"
+                break
+        else:
+            pytest.fail("访客未能在同一连接收到自己的命令回执")
+
+
 def test_guest_login_visibility_and_forbidden_actions(client):
     floor = expect(client.get("/api/floorplans/1"))
     session = login(client, "guest")

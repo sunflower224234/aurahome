@@ -1,12 +1,10 @@
 import { Circle, Group, Line, Rect } from 'react-konva'
 import type { DeviceProjection, PlacedFurniture } from '../../types/smarthome'
-import type { PbrAssetKey } from './pbrAssets'
 
 interface FurnitureArtProps {
   item: PlacedFurniture
   state?: DeviceProjection['current_state']
   lifted: boolean
-  assets: Partial<Record<PbrAssetKey, HTMLImageElement>>
 }
 
 const WHITE_FILL = '#f2f7ff'
@@ -166,7 +164,7 @@ export function FurnitureArt({ item, state, lifted }: FurnitureArtProps) {
   )
 }
 
-export function PlantArt({ x, y }: { x: number; y: number; assets: Partial<Record<PbrAssetKey, HTMLImageElement>> }) {
+export function PlantArt({ x, y }: { x: number; y: number }) {
   return (
     <Group x={x} y={y} listening={false}>
       <Circle radius={18} fill={WHITE_SHADE} stroke={INK_STROKE} strokeWidth={1.5} {...baseShadow(false)} />
@@ -192,7 +190,6 @@ export function ConsoleArt({
   w: number
   h: number
   rotation?: number
-  assets: Partial<Record<PbrAssetKey, HTMLImageElement>>
 }) {
   return (
     <Group x={x} y={y} rotation={rotation} listening={false}>
@@ -202,7 +199,7 @@ export function ConsoleArt({
   )
 }
 
-export function VacuumArt(_props: { assets: Partial<Record<PbrAssetKey, HTMLImageElement>> }) {
+export function VacuumArt() {
   return (
     <Group>
       <Circle radius={19} fill={WHITE_FILL} stroke={INK_STROKE} strokeWidth={1.8} {...baseShadow(false)} />

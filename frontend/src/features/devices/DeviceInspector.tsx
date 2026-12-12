@@ -102,20 +102,16 @@ function CapabilityRange({ label, spec, value, min, max, step, disabled, onCommi
 }
 
 export function DeviceInspector() {
-  const {
-    floorplan,
-    role,
-    draftPlan,
-    mode,
-    types,
-    devices,
-    selectedFurnitureId,
-    selectedDeviceId,
-    stateLogs,
-    sendDeviceCommand,
-    releaseManualOverride,
-    updateDraftFurniture,
-  } = useSmartHomeStore()
+  const floorplan = useSmartHomeStore((s) => s.floorplan)
+  const role = useSmartHomeStore((s) => s.role)
+  const draftPlan = useSmartHomeStore((s) => s.draftPlan)
+  const mode = useSmartHomeStore((s) => s.mode)
+  const types = useSmartHomeStore((s) => s.types)
+  const devices = useSmartHomeStore((s) => s.devices)
+  const selectedFurnitureId = useSmartHomeStore((s) => s.selectedFurnitureId)
+  const selectedDeviceId = useSmartHomeStore((s) => s.selectedDeviceId)
+  const stateLogs = useSmartHomeStore((s) => s.stateLogs)
+  const { sendDeviceCommand, releaseManualOverride, updateDraftFurniture } = useSmartHomeStore.getState()
 
   const plan = mode === 'edit' ? draftPlan : floorplan
   const furniture = plan?.furniture.find((f) => f.id === selectedFurnitureId) ?? null
@@ -123,7 +119,7 @@ export function DeviceInspector() {
   const deviceType = types.find((t) => t.type_code === (device?.type_code ?? furniture?.type_code)) ?? null
 
   const gradientId = useId()
-  const now = useNow()
+  const now = useNow(devices)
   const canControl = role !== 'guest' || deviceType?.category === 'lighting'
   const chartData = useMemo(() => {
     const numericLogs = stateLogs.filter((l) => typeof l.value === 'number')
@@ -259,6 +255,7 @@ export function DeviceInspector() {
           )}
         </div>
         <div className="flex items-center gap-2 text-[11px] text-(--text-secondary)" title={device?.deviceId}>
+          {furniture && furniture.id < 0 && <span>待保存</span>}
           <span>{deviceType?.display_name ?? '家具'}</span>
           {device?.updatedAt && (
             <>
@@ -301,7 +298,7 @@ export function DeviceInspector() {
           <div className="grid grid-cols-3 gap-2 text-[12px] tabular-nums">
             <div className="glass-well min-w-0 p-2">
               <div className="text-[10px] text-(--text-secondary)">X (cm)</div>
-              {mode === 'edit' ? (
+              {mode === 'edit' && furniture.type_code !== 'robot' ? (
                 <NumberField
                   key={furniture.id}
                   label="X"
@@ -316,7 +313,7 @@ export function DeviceInspector() {
             </div>
             <div className="glass-well min-w-0 p-2">
               <div className="text-[10px] text-(--text-secondary)">Y (cm)</div>
-              {mode === 'edit' ? (
+              {mode === 'edit' && furniture.type_code !== 'robot' ? (
                 <NumberField
                   key={furniture.id}
                   label="Y"

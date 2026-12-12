@@ -1,17 +1,17 @@
+import { useShallow } from 'zustand/react/shallow'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import { Circle, Group, Layer, Line, Rect, Stage, Text } from 'react-konva'
 import { Bot, Box, Check, Map, Minus, Moon, Plus, RotateCcw, RotateCw, Sun, Sunrise, Sunset, Trash2, Undo2 } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
-import type { DeviceProjection, Opening, PlacedFurniture, TimeOfDay, Wall } from '../../types/smarthome'
+import type { DeviceProjection, FloorPlanSnapshot, Opening, PlacedFurniture, TimeOfDay, Wall } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
 import { useNow } from '../../utils/useNow'
-import { boundsOverlap, dockClearance, findFurnitureRoom, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from './furnitureGeometry'
-import type { Bounds } from './furnitureGeometry'
+import { newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from './furnitureGeometry'
+import type { Bounds, WallDirection } from './furnitureGeometry'
 import { BlueprintAnnotations, Door, Floors, Walls } from './Architecture'
 import { AirflowLayer, CleaningOverlay, LampGlows } from './CanvasEffects'
 import { ConsoleArt, FurnitureArt, PlantArt, VacuumArt } from './FurnitureArt'
-import { usePbrAssets } from './pbrAssets'
 import { FurnishTray } from './FurnishTray'
 import { SceneDock } from './SceneDock'
 import { playDropSound, playP3RBladeTick, playP3RSweep } from '../../utils/sound'
@@ -21,7 +21,6 @@ import type { CameraPreset, CameraPresetId, TransitionMode, TransitionRequest } 
 
 const Floorplan3DCanvas = lazy(() => import('../floorplan3d/Floorplan3DCanvas'))
 
-const FURNITURE_MIME = 'application/x-aurahome-type'
 const INK = '#00E5FF'
 const PAPER = '#FFFFFF'
 const CAPSULE = 'canvas-capsule'
@@ -139,50 +138,90 @@ function isBaseFurniture(item: PlacedFurniture): boolean {
   return ['sofa', 'table', 'bed'].includes(item.type_code)
 }
 
-function snapCoordinate(position: number, grid: number, halfSize: number, length: number): number {
-  const margin = Math.min(12, Math.max(0, length / 2 - halfSize))
-  const min = halfSize + margin
-  const max = length - halfSize - margin
-  return Math.max(min, Math.min(max, Math.round(position / grid) * grid))
+function PartitionGuide({ plan, view, direction, onDone }: {
+  plan: FloorPlanSnapshot
+  view: { x: number; y: number; scaleX: number; scaleY: number }
+  direction: WallDirection
+  onDone: () => void
+}) {
+  const [preview, setPreview] = useState<ReturnType<typeof partitionAt>>()
+  const addPartition = useSmartHomeStore((s) => s.addPartition)
+  const locate = (event: React.PointerEvent<SVGSVGElement>) => {
+    const box = event.currentTarget.getBoundingClientRect()
+    return partitionAt(plan, {
+      x_cm: (event.clientX - box.left - view.x) / view.scaleX,
+      y_cm: (event.clientY - box.top - view.y) / view.scaleY,
+    }, direction)
+  }
+  return (
+    <svg
+      aria-label="绘制隔墙"
+      className="absolute inset-0 z-3 h-full w-full cursor-crosshair"
+      onPointerMove={(event) => setPreview(locate(event))}
+      onPointerLeave={() => setPreview(undefined)}
+      onPointerDown={(event) => {
+        if (event.button !== 0) return
+        const split = locate(event)
+        if (!split) {
+          useSmartHomeStore.getState().pushToast('info', '请避开家具和门，两侧各留 1.2 米')
+          return
+        }
+        const { start, end, rooms, furniture, start_offset_cm, end_offset_cm } = split
+        const id = newLayoutId()
+        addPartition({
+          ...plan, rooms, furniture,
+          walls: [...plan.walls, { id, start, end, thickness_cm: 10 }],
+          openings: [...plan.openings, { id: 'door-' + id, wallId: id, start_offset_cm, end_offset_cm, is_open: true }],
+        })
+        onDone()
+      }}
+    >
+      {preview && (
+        <g transform={`translate(${view.x} ${view.y}) scale(${view.scaleX})`} stroke={INK} strokeWidth={10}>
+          <line x1={preview.start.x_cm} y1={preview.start.y_cm} x2={preview.near.x_cm} y2={preview.near.y_cm} />
+          <line x1={preview.far.x_cm} y1={preview.far.y_cm} x2={preview.end.x_cm} y2={preview.end.y_cm} />
+          <line x1={preview.near.x_cm} y1={preview.near.y_cm} x2={preview.far.x_cm} y2={preview.far.y_cm}
+            stroke={PAPER} strokeDasharray="8 6" strokeWidth={4} />
+        </g>
+      )}
+    </svg>
+  )
 }
 
 export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }) {
+  const floorplan = useSmartHomeStore((s) => s.floorplan)
+  const draftPlan = useSmartHomeStore((s) => s.draftPlan)
+  const draftHistory = useSmartHomeStore((s) => s.draftHistory)
+  const dirty = useSmartHomeStore((s) => s.dirty)
+  const mode = useSmartHomeStore((s) => s.mode)
+  const role = useSmartHomeStore((s) => s.role)
+  const loading = useSmartHomeStore((s) => s.loading)
+  const loadFailed = useSmartHomeStore((s) => s.loadFailed)
+  const robotStarting = useSmartHomeStore((s) => s.robotStarting)
+  const planSaving = useSmartHomeStore((s) => s.planSaving)
+  const types = useSmartHomeStore((s) => s.types)
+  const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
+  const followRobot = useSmartHomeStore((s) => s.followRobot)
+  const devices = useSmartHomeStore((s) => s.devices)
+  const roomReadings = useSmartHomeStore(useShallow(({ envSamples }) => {
+    const labels: Record<string, string> = {}
+    for (const sample of Object.values(envSamples)) {
+      if (sample.quality === 'valid' && (sample.metric === 'temperature' || sample.metric === 'humidity')) {
+        labels[`${sample.roomId}-${sample.metric}`] = sample.value + (sample.metric === 'temperature' ? '°C' : '%')
+      }
+    }
+    return labels
+  }))
+  const robotPlan = useSmartHomeStore((s) => s.robotPlan)
+  const robotTracks = useSmartHomeStore((s) => s.robotTracks)
+  const showRobotOverlay = useSmartHomeStore((s) => s.showRobotOverlay)
+  const selectedFurnitureId = useSmartHomeStore((s) => s.selectedFurnitureId)
+  const selectedDeviceId = useSmartHomeStore((s) => s.selectedDeviceId)
   const {
-    floorplan,
-    draftPlan,
-    draftHistory,
-    dirty,
-    mode,
-    role,
-    loading,
-    robotStarting,
-    planSaving,
-    types,
-    timeOfDay,
-    followRobot,
-    setTimeOfDay,
-    setFollowRobot,
-    setMode,
-    setRightTab,
-    startRobotClean,
-    stopRobotClean,
-    devices,
-    envSamples,
-    robotPlan,
-    robotTracks,
-    showRobotOverlay,
-    selectedFurnitureId,
-    selectedDeviceId,
-    selectItem,
-    sendDeviceCommand,
-    updateDraftFurniture,
-    undoDraft,
-    toggleOpening,
-    finishEditing,
-    addItemToRoom,
-    removeFurniture,
-    createBlankRoomIfEmpty,
-  } = useSmartHomeStore()
+    setTimeOfDay, setFollowRobot, setMode, setRightTab, startRobotClean, stopRobotClean, selectItem,
+    sendDeviceCommand, updateDraftFurniture, undoDraft, toggleOpening, finishEditing, addItemToRoom,
+    removeFurniture, createBlankRoomIfEmpty,
+  } = useSmartHomeStore.getState()
 
   const editing = mode === 'edit'
   const plan = editing ? draftPlan : floorplan
@@ -199,12 +238,13 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   const show2DLayer = stagePhase === '2d' || stagePhase === 'to-2d' || (stagePhase === 'to-3d' && handoffState === 'in')
   const show2DVisible = stagePhase === '2d' || handoffState !== 'none'
   const [size, setSize] = useState({ width: 760, height: 540 })
+  const [partition, setPartition] = useState<WallDirection | null>(null)
   const [zoom, setZoom] = useState(1)
   const [hoveredOpening, setHoveredOpening] = useState<string | null>(null)
   const [hoveredFurnitureId, setHoveredFurnitureId] = useState<number | null>(null)
   const [dragPreview, setDragPreview] = useState<{ id: number; x_cm: number; y_cm: number } | null>(null)
-  const assets = usePbrAssets()
-  const now = useNow()
+  const now = useNow(devices)
+  if (!editing && partition) setPartition(null)
 
   useEffect(() => () => {
     if (handoffTimerRef.current !== null) window.clearTimeout(handoffTimerRef.current)
@@ -218,6 +258,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   }
 
   const handleViewSwitch = (nextMode: ViewMode) => {
+    setPartition(null)
     clearHandoffTimer()
     if (nextMode === '3d') {
       if (stagePhase === '3d') return
@@ -292,6 +333,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
       if (event.defaultPrevented || event.shiftKey || event.altKey || document.querySelector('dialog[open]')) return
       if (event.target instanceof HTMLElement && (event.target.closest('input, textarea, select') || event.target.isContentEditable)) return
       const key = event.key.toLowerCase()
+      if (key === 'escape') setPartition(null)
       if ((event.ctrlKey || event.metaKey) && key === 'z') {
         event.preventDefault()
         undoDraft()
@@ -324,17 +366,22 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
     const position = editing && dragPreview?.id === item.id ? { ...item, ...dragPreview } : item
     return { item: position, box: furnitureBounds(position) }
   }), [editing, furniture, dragPreview])
-  const collisions = editing ? footprints.filter(({ item, box }) =>
+  const collisions = useMemo(() => editing ? footprints.filter(({ item, box }) =>
     footprints.some((other) => other.item.id !== item.id && boundsOverlap(box, other.box)),
-  ) : []
+  ) : [], [editing, footprints])
 
   if (!hasPlan || !plan) {
     return (
       <div className="sandtable">
         <div className="flex min-h-0 flex-col items-center justify-center gap-4 p-8 text-center">
-          <div className="text-base font-bold tracking-tight">{loading ? '载入中…' : '暂无户型'}</div>
-          {!loading && role === 'admin' && (
-            <button type="button" onClick={() => void createBlankRoomIfEmpty()} className="glass-btn-primary">
+          <div className="text-base font-bold tracking-tight">{loading ? '载入中…' : loadFailed ? '户型加载失败' : '暂无户型'}</div>
+          {loadFailed && (
+            <button type="button" className="glass-btn-primary" onClick={() => void useSmartHomeStore.getState().bootstrap()}>
+              重新加载
+            </button>
+          )}
+          {!loading && !loadFailed && role === 'admin' && (
+            <button type="button" disabled={planSaving} onClick={() => void createBlankRoomIfEmpty()} className="glass-btn-primary">
               <Plus size={15} aria-hidden="true" /> 新建房间
             </button>
           )}
@@ -418,6 +465,13 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
       </div>
       {editing && (
         <div className={CAPSULE + ' edit-tools'} role="group" aria-label="布置工具">
+          {stagePhase === '2d' && (['vertical', 'horizontal'] as const).map((dir) => (
+            <button key={dir} type="button" className={TOOL} disabled={editLocked}
+              aria-pressed={partition === dir} title="移动鼠标预览，点选门的位置，Esc 取消"
+              onClick={() => setPartition(partition === dir ? null : dir)}>
+              {partition === dir ? '取消画墙' : dir === 'vertical' ? '竖隔墙' : '横隔墙'}
+            </button>
+          ))}
           <button type="button" className={TOOL} disabled={!draftHistory.length || editLocked} onClick={undoDraft} title="Ctrl+Z"><Undo2 size={14} aria-hidden="true" /> 撤销</button>
           <button type="button" className={TOOL} disabled={!selectedFurniture || editLocked} onClick={() => rotateFurniture(selectedFurniture!.id)} title="R"><RotateCw size={14} aria-hidden="true" /> 旋转</button>
           <button type="button" className={TOOL + ' edit-delete'} disabled={!selectedFurniture || editLocked} onClick={() => void removeFurniture(selectedFurniture!.id)}><Trash2 size={14} aria-hidden="true" /> 删除</button>
@@ -428,7 +482,6 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
             disabled={editLocked}
             onClick={(event) => {
               triggerP3RSparks(event.clientX, event.clientY)
-              triggerP3RTransition('slash-ribbon', 'SAVED')
               void finishEditing(true)
             }}
           >
@@ -479,7 +532,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
     scaleX: scale,
     scaleY: scale,
   }
-  const gridStep = plan.edit_grid_cm || 20
+  const gridStep = plan.edit_grid_cm
   const robotCell = plan.robot_grid_cm || 40
   const robotDevice = Object.values(devices).find((device) => device.type_code === 'robot')
   const robotFurniture = plan.furniture.find((item) => item.type_code === 'robot')
@@ -493,19 +546,19 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   const handle2DDrop = (event: DragEvent<HTMLDivElement>) => {
     if (!editing || role !== 'admin' || editLocked) return
     const typeCode = event.dataTransfer.getData(FURNITURE_MIME) || event.dataTransfer.getData('text/plain')
-    if (!typeCode) return
+    if (!typeCode || typeCode === 'robot') return
     event.preventDefault()
     const rect = containerRef.current?.getBoundingClientRect()
     if (!rect) return
     const rawX = (event.clientX - rect.left - view.x) / view.scaleX
     const rawY = (event.clientY - rect.top - view.y) / view.scaleY
     const tpl = types.find((t) => t.type_code === typeCode)
-    const w = tpl?.default_w_cm ?? 40
-    const h = tpl?.default_h_cm ?? 40
+    if (!tpl) return
+    const { default_w_cm: w, default_h_cm: h } = tpl
     const x = snapCoordinate(rawX, gridStep, w / 2, plan.width_cm)
     const y = snapCoordinate(rawY, gridStep, h / 2, plan.height_cm)
-    const targetRoom = findFurnitureRoom(plan.rooms, furnitureBounds({ x_cm: x, y_cm: y, w_cm: w, h_cm: h, rot_deg: 0 })) ?? plan.rooms[0]
-    if (targetRoom) void addItemToRoom(typeCode, targetRoom.id, { x_cm: x, y_cm: y })
+    const targetRoom = findFurnitureRoom(plan.rooms, { left: x, right: x, top: y, bottom: y })
+    if (targetRoom) addItemToRoom(typeCode, targetRoom.id, { x_cm: x, y_cm: y })
   }
 
   const openings = plan.openings.flatMap((opening) => {
@@ -529,13 +582,9 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   const lamps = poweredFixtures.filter(({ item }) => item.type_code === 'lamp')
   const airConditioners = poweredFixtures.filter(({ item }) => item.type_code === 'ac')
 
-  const samples = Object.values(envSamples).filter((sample) => sample.quality === 'valid')
   const roomLabels = plan.rooms.flatMap((room) => {
-    const temperature = samples.find((sample) => sample.roomId === room.id && sample.metric === 'temperature')
-    const humidity = samples.find((sample) => sample.roomId === room.id && sample.metric === 'humidity')
     const readings = editing ? '' : [
-      temperature && temperature.value + '°C',
-      humidity && humidity.value + '%',
+      roomReadings[`${room.id}-temperature`], roomReadings[`${room.id}-humidity`],
     ].filter(Boolean).join(' · ')
     const labelWidth = Math.max(Array.from(room.name).length * 20 + 6, readings ? 112 : 0)
     const box = findRoomLabelBounds(room, labelWidth, readings ? 38 : 22, occupied)
@@ -611,7 +660,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
             }}
           >
             <Layer {...view} listening={false}>
-              <Floors plan={plan} width={width} height={height} assets={assets} timeOfDay={timeOfDay} />
+              <Floors plan={plan} width={width} height={height} timeOfDay={timeOfDay} />
               <BlueprintAnnotations plan={plan} width={width} height={height} timeOfDay={timeOfDay} />
               {plan.rooms.map((room) => (
                 <LampGlows key={room.id} room={room} lamps={lamps.filter(({ item }) => item.roomId === room.id)} />
@@ -633,9 +682,9 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
 
               <Walls plan={plan} timeOfDay={timeOfDay} />
               {decorativeConsoles.map((c) => (
-                <ConsoleArt key={c.id} x={c.x} y={c.y} w={c.w} h={c.h} rotation={c.rotation} assets={assets} />
+                <ConsoleArt key={c.id} x={c.x} y={c.y} w={c.w} h={c.h} rotation={c.rotation} />
               ))}
-              {plant && <PlantArt x={(plant.left + plant.right) / 2} y={(plant.top + plant.bottom) / 2} assets={assets} />}
+              {plant && <PlantArt x={(plant.left + plant.right) / 2} y={(plant.top + plant.bottom) / 2} />}
               {plan.dock && robotDevice && (
                 <Group x={plan.dock.x_cm} y={plan.dock.y_cm} rotation={plan.dock.rot_deg}>
                   <Rect x={-25} y={-19} width={50} height={38} cornerRadius={6}
@@ -679,7 +728,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
                 const lifted = editing && dragPreview?.id === id
                 const togglePower = () => {
                   if (editing || !deviceId || typeof state?.power !== 'boolean') return
-                  if (type_code === 'lamp' || (type_code === 'ac' && role !== 'guest')) {
+                  if (role !== 'guest' || types.some((type) => type.type_code === type_code && type.category === 'lighting')) {
                     void sendDeviceCommand(deviceId, 'power', !state.power)
                   }
                 }
@@ -714,19 +763,16 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
                       const x = snapCoordinate(event.target.x(), gridStep, halfWidth, plan.width_cm)
                       const y = snapCoordinate(event.target.y(), gridStep, halfHeight, plan.height_cm)
                       setDragPreview(null)
-                      const position = { x_cm: x, y_cm: y }
-                      const room = findFurnitureRoom(plan.rooms, furnitureBounds({ ...item, ...position }))
-                      if (!room) {
+                      if (!updateDraftFurniture(id, { x_cm: x, y_cm: y })) {
                         event.target.position({ x: x_cm, y: y_cm })
                         return
                       }
                       event.target.position({ x, y })
-                      updateDraftFurniture(id, { ...position, roomId: room.id })
                       playDropSound()
                     }}
                   >
                     <Group rotation={rot_deg} scaleX={lifted ? 1.03 : 1} scaleY={lifted ? 1.03 : 1}>
-                      <FurnitureArt item={item} state={state} lifted={lifted} assets={assets} />
+                      <FurnitureArt item={item} state={state} lifted={lifted} />
                       {(editing || hoveredFurnitureId === id) && isSelected(item) && (
                         <Rect x={-w_cm / 2 - 5} y={-h_cm / 2 - 5} width={w_cm + 10} height={h_cm + 10} cornerRadius={6} stroke={INK} strokeWidth={editing ? 2.2 : 1.5} dash={editing ? [6, 4] : undefined} opacity={editing ? 0.95 : 0.65} listening={false} />
                       )}
@@ -753,7 +799,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
                     if (stage) stage.container().style.cursor = 'default'
                   }}
                 >
-                  <VacuumArt assets={assets} />
+                  <VacuumArt />
                 </Group>
               </Layer>
             )}
@@ -792,6 +838,9 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
               ))}
             </Layer>
           </Stage>
+          {editing && !editLocked && partition && (
+            <PartitionGuide plan={plan} view={view} direction={partition} onDone={() => setPartition(null)} />
+          )}
           </div>
           )}
 
@@ -812,7 +861,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
                 active={view3d}
                 transition={transition}
                 onTransitionComplete={handleTransitionComplete}
-                onMoveFurniture={(id, x_cm, y_cm, roomId) => updateDraftFurniture(id, roomId !== undefined ? { x_cm, y_cm, roomId } : { x_cm, y_cm })}
+                onMoveFurniture={(id, x_cm, y_cm) => updateDraftFurniture(id, { x_cm, y_cm })}
                 onDropNewItem={(typeCode, x_cm, y_cm, roomId) => void addItemToRoom(typeCode, roomId, { x_cm, y_cm })}
                 onEnterEdit={() => setMode('edit')}
                 onRotateFurniture={rotateFurniture}

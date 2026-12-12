@@ -312,7 +312,7 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
     material.needsUpdate = true
   })
   for (const [index, room] of plan.rooms.entries()) {
-    const key = roomFloorAssetKey(room.name, index) as FloorTextureKey
+    const key = roomFloorAssetKey(room.name, index)
     const geometry = floorGeometry(plan, room.polygon)
     const uv = geometry.attributes.uv
     const [periodX, periodZ] = FLOOR_PERIOD[key]

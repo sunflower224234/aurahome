@@ -48,7 +48,10 @@ const TAB_WATERMARK = {
 } as const
 
 export default function App() {
-  const { authStatus, checkSession, currentUser, timeOfDay } = useSmartHomeStore()
+  const authStatus = useSmartHomeStore((s) => s.authStatus)
+  const currentUser = useSmartHomeStore((s) => s.currentUser)
+  const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
+  const { checkSession } = useSmartHomeStore.getState()
   const prevAuthRef = useRef(authStatus)
 
   useEffect(() => {
@@ -73,26 +76,19 @@ export default function App() {
 }
 
 function Workspace({ user }: { user: UserProfile }) {
+  const role = useSmartHomeStore((s) => s.role)
+  const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
+  const soundOn = useSmartHomeStore((s) => s.soundOn)
+  const mode = useSmartHomeStore((s) => s.mode)
+  const rightTab = useSmartHomeStore((s) => s.rightTab)
+  const wsStatus = useSmartHomeStore((s) => s.wsStatus)
+  const toasts = useSmartHomeStore((s) => s.toasts)
+  const logsOpen = useSmartHomeStore((s) => s.logsOpen)
+  const planSaving = useSmartHomeStore((s) => s.planSaving)
   const {
-    role,
-    timeOfDay,
-    soundOn,
-    toggleSound,
-    mode,
-    rightTab,
-    wsStatus,
-    toasts,
-    logout,
-    logsOpen,
-    setLogsOpen,
-    planSaving,
-    setMode,
-    setRightTab,
-    resetDemoPreset,
-    exportFloorplanJson,
-    importFloorplanJson,
-    dismissToast,
-  } = useSmartHomeStore()
+    toggleSound, logout, setLogsOpen, setMode, setRightTab, resetDemoPreset, exportFloorplanJson,
+    importFloorplanJson, dismissToast,
+  } = useSmartHomeStore.getState()
 
   const [addTypeOpen, setAddTypeOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
@@ -221,6 +217,8 @@ function Workspace({ user }: { user: UserProfile }) {
                       else if (id === 'export') void exportFloorplanJson()
                       else if (id === 'import') fileInputRef.current?.click()
                       else {
+                        const target = id === 'full' ? '恢复完整演示' : '切换空白房间'
+                        if (!window.confirm(`${target}将清空当前户型、设备、场景、规则及历史数据，未保存的布置也会丢失。确定继续？`)) return
                         triggerP3RTransition('slash-ribbon', id === 'full' ? 'RESET DEMO' : 'BLANK ROOM')
                         void resetDemoPreset(id)
                       }

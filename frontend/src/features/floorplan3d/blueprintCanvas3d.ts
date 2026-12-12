@@ -697,7 +697,7 @@ function drawBlueprintCanvas(
 
 export interface BlueprintSheetHandle {
   mesh: THREE.Mesh
-  updateTheme: (timeOfDay: TimeOfDay, plan: FloorPlanSnapshot, guest: boolean) => void
+  updatePlan: (plan: FloorPlanSnapshot) => void
   setState: (draw: number, opacity: number, time: number, exposure?: number) => void
   dispose: () => void
 }
@@ -705,7 +705,6 @@ export interface BlueprintSheetHandle {
 export function createBlueprintSheet(
   plan: FloorPlanSnapshot,
   guest: boolean,
-  initialTimeOfDay: TimeOfDay,
   maxAnisotropy: number,
 ): BlueprintSheetHandle {
   const bounds = visibleBounds(plan, guest)
@@ -726,7 +725,7 @@ export function createBlueprintSheet(
 
   let currentTex = makeTexture(plan, guest)
   const theme0 = BLUEPRINT_WHITE_MODEL
-  void initialTimeOfDay
+  let drawnPlan = plan
 
   const uniforms = {
     uMap: { value: currentTex },
@@ -905,8 +904,10 @@ export function createBlueprintSheet(
 
   return {
     mesh,
-    updateTheme(_timeOfDay, snapshot, isGuest) {
-      const nextTex = makeTexture(snapshot, isGuest)
+    updatePlan(snapshot) {
+      if (snapshot === drawnPlan) return
+      const nextTex = makeTexture(snapshot, guest)
+      drawnPlan = snapshot
       currentTex.dispose()
       currentTex = nextTex
       uniforms.uMap.value = currentTex

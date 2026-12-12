@@ -8,7 +8,7 @@ import type {
   FloorPlanSnapshot,
   PlacedFurniture,
   RobotPlanResponse,
-  Room,
+  RobotTrack,
   RuleItem,
   SceneRun,
   Season,
@@ -92,23 +92,19 @@ export const api = {
   },
   exportSystemLogs: () => request<{ exportedAt: string; count: number; logs: SystemLogItem[] }>('/api/logs/export'),
   getFloorplans: () => request<FloorPlanSnapshot[]>('/api/floorplans'),
-  getFloorplan: (id: number) => request<FloorPlanSnapshot>(`/api/floorplans/${id}`),
-  saveFloorplan: (plan: FloorPlanSnapshot) =>
-    request<FloorPlanSnapshot>(`/api/floorplans/${plan.id}`, {
-      method: 'PUT',
-      body: JSON.stringify(plan),
-    }),
+  saveFloorplan: (
+    plan: FloorPlanSnapshot,
+    newDevices: Array<{ furnitureId: number; deviceId: string }>,
+    detachDeviceIds: string[],
+  ) => request<FloorPlanSnapshot>(`/api/floorplans/${plan.id}`, {
+    method: 'PUT',
+    body: JSON.stringify({ ...plan, newDevices, detachDeviceIds }),
+  }),
   createFloorplan: (body: Omit<FloorPlanSnapshot, 'id' | 'plan_revision'>) =>
     request<FloorPlanSnapshot>('/api/floorplans', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  createRoom: (body: Omit<Room, 'id'> & { floorPlanId: number; plan_revision: number; is_public?: boolean }) =>
-    request<Room & { floorPlanId: number; plan_revision: number; is_public: boolean }>('/api/rooms', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
   getTypes: () => request<DeviceType[]>('/api/furniture-types'),
   createType: (body: DeviceType) =>
     request<DeviceType>('/api/furniture-types', {
@@ -116,15 +112,6 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  placeFurniture: (body: Omit<PlacedFurniture, 'id' | 'deviceId'> & { plan_revision: number }) =>
-    request<PlacedFurniture & { plan_revision: number }>('/api/furniture', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  deleteFurniture: (itemId: number, planRevision: number) =>
-    request<{ plan_revision: number }>(`/api/furniture/${itemId}?plan_revision=${planRevision}`, {
-      method: 'DELETE',
-    }),
   exportFurniture: (floorPlanId: number) =>
     request<{ floorPlanId: number; plan_revision: number; furniture: PlacedFurniture[] }>(
       `/api/furniture/export?floorPlanId=${floorPlanId}`,
@@ -134,23 +121,11 @@ export const api = {
     plan_revision: number
     furniture: Array<Omit<PlacedFurniture, 'id' | 'deviceId'>>
   }) =>
-    request<FloorPlanSnapshot>('/api/furniture/import', {
+    request<Pick<FloorPlanSnapshot, 'plan_revision' | 'furniture'>>('/api/furniture/import', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
-  getDevices: () => request<DeviceProjection[]>('/api/devices'),
-  createDevice: (body: {
-    deviceId: string
-    type_code: string
-    name: string
-    furnitureId?: number | null
-    roomId?: number | null
-  }) =>
-    request<DeviceProjection>('/api/devices', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
   getStateLogs: (deviceId: string, limit = 30) =>
     request<StateLogItem[]>(`/api/devices/${encodeURIComponent(deviceId)}/state-logs?limit=${limit}`),
 
@@ -159,6 +134,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ requestId, deviceId, capability, value }),
     }),
+  getCommand: (requestId: string) => request<CommandResult>(`/api/commands/${encodeURIComponent(requestId)}`),
   releaseOverride: (deviceId: string) =>
     request<DeviceProjection>(`/api/devices/${encodeURIComponent(deviceId)}/manual-override`, {
       method: 'DELETE',
@@ -207,9 +183,9 @@ export const api = {
       body: JSON.stringify({ taskId, plan_revision }),
     }),
   stopRobot: (robotId: string) =>
-    request<{ status: string }>(`/api/robots/${encodeURIComponent(robotId)}/stop`, { method: 'POST' }),
+    request<RobotTrack>(`/api/robots/${encodeURIComponent(robotId)}/stop`, { method: 'POST' }),
   returnRobot: (robotId: string) =>
-    request<{ status: string }>(`/api/robots/${encodeURIComponent(robotId)}/return`, { method: 'POST' }),
+    request<RobotTrack>(`/api/robots/${encodeURIComponent(robotId)}/return`, { method: 'POST' }),
 }
 
 export function openStateSocket(
@@ -220,8 +196,8 @@ export function openStateSocket(
 ): WebSocket {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const token = getAuthToken()
-  const url = `${proto}//${window.location.host}/ws/state?afterSeq=${afterSeq}${token ? `&token=${encodeURIComponent(token)}` : ''}`
-  const ws = new WebSocket(url)
+  const url = `${proto}//${window.location.host}/ws/state?afterSeq=${afterSeq}`
+  const ws = new WebSocket(url, token ? ['aurahome', `bearer.${token}`] : [])
   ws.onopen = onOpen
   ws.onmessage = (msg) => {
     onEvent(JSON.parse(msg.data) as WsEvent)

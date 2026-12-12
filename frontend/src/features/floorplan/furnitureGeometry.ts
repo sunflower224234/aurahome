@@ -1,5 +1,23 @@
 import type { FloorPlanSnapshot, PlacedFurniture, Point, Room, Wall } from '../../types/smarthome'
 
+import type Konva from 'konva'
+
+export function newLayoutId() {
+  return crypto.getRandomValues(new Uint32Array(4)).join('-')
+}
+
+export const FURNITURE_MIME = 'application/x-aurahome-type'
+
+export function roomClip(polygon: FloorPlanSnapshot['rooms'][number]['polygon']) {
+  return (context: Konva.Context) => {
+    const [first, ...rest] = polygon
+    context.beginPath()
+    context.moveTo(first.x_cm, first.y_cm)
+    for (const point of rest) context.lineTo(point.x_cm, point.y_cm)
+    context.closePath()
+  }
+}
+
 type Footprint = Pick<PlacedFurniture, 'x_cm' | 'y_cm' | 'w_cm' | 'h_cm' | 'rot_deg'>
 
 export interface Bounds {
@@ -24,6 +42,13 @@ export function designWindows(wall: Wall, plan: FloorPlanSnapshot, length: numbe
   return centers
     .map((fraction) => ({ start: length * fraction - width / 2, end: length * fraction + width / 2 }))
     .filter((window) => !doors.some((door) => window.start - 14 < door.end && window.end + 14 > door.start))
+}
+
+export function snapCoordinate(position: number, grid: number, halfSize: number, length: number): number {
+  const margin = Math.min(12, Math.max(0, length / 2 - halfSize))
+  const min = halfSize + margin
+  const max = length - halfSize - margin
+  return Math.max(min, Math.min(max, Math.round(position / grid) * grid))
 }
 
 export function furnitureBounds(item: Footprint): Bounds {
@@ -56,6 +81,13 @@ export function segmentIntersectsBounds(a: Point, b: Point, { left, right, top, 
   const y1 = a.y_cm + (minX - a.x_cm) * slope
   const y2 = a.y_cm + (maxX - a.x_cm) * slope
   return Math.max(y1, y2) > top && Math.min(y1, y2) < bottom
+}
+
+export function placementRoom(plan: FloorPlanSnapshot, item: PlacedFurniture) {
+  const bounds = furnitureBounds(item)
+  if (plan.dock && boundsOverlap(bounds, dockClearance(plan.dock))) return
+  if (plan.furniture.some((other) => other.id !== item.id && boundsOverlap(bounds, furnitureBounds(other)))) return
+  return findFurnitureRoom(plan.rooms, bounds)
 }
 
 function polygonEdges(polygon: Point[]) {
@@ -94,30 +126,80 @@ export function findRoomLabelBounds(room: Room, width: number, height: number, o
   return undefined
 }
 
-export function findFurniturePosition(room: Room, furniture: PlacedFurniture[], width: number, height: number, dock?: Point | null) {
-  const grid = 20
-  const margin = 20
+export function findFurniturePosition(
+  room: Room, furniture: PlacedFurniture[], width: number, height: number, dock: Point | null, grid: number, drop?: Point,
+) {
+  const margin = drop ? 0 : 20
   const { polygon } = room
   const xs = polygon.map((point) => point.x_cm)
   const ys = polygon.map((point) => point.y_cm)
   const halfW = width / 2
   const halfH = height / 2
-  const startX = Math.ceil((Math.min(...xs) + halfW + margin) / grid) * grid
-  const startY = Math.ceil((Math.min(...ys) + halfH + margin) / grid) * grid
-  const endX = Math.max(...xs) - halfW - margin
-  const endY = Math.max(...ys) - halfH - margin
+  const startX = Math.ceil((Math.min(...xs) + halfW + margin - 1e-6) / grid) * grid
+  const startY = Math.ceil((Math.min(...ys) + halfH + margin - 1e-6) / grid) * grid
+  const endX = Math.max(...xs) - halfW - margin + 1e-6
+  const endY = Math.max(...ys) - halfH - margin + 1e-6
   const existing = furniture.filter((item) => item.roomId === room.id).map(furnitureBounds)
   if (dock) existing.push(dockClearance(dock))
   const edges = polygonEdges(polygon)
 
+  let best: Point | null = null
+  let closest = Infinity
   for (let y = startY; y <= endY; y += grid) {
     for (let x = startX; x <= endX; x += grid) {
-      const bounds = furnitureBounds({ x_cm: x, y_cm: y, w_cm: width, h_cm: height, rot_deg: 0 })
+      const distance = drop ? (x - drop.x_cm) ** 2 + (y - drop.y_cm) ** 2 : 0
+      if (distance >= closest) continue
+      const bounds = { left: x - halfW, top: y - halfH, right: x + halfW, bottom: y + halfH }
       if (existing.some((other) => boundsOverlap(bounds, other))) continue
 
       const padded = { left: bounds.left - margin, right: bounds.right + margin, top: bounds.top - margin, bottom: bounds.bottom + margin }
-      if (fitsPolygon(padded, edges)) return { x_cm: x, y_cm: y }
+      if (!fitsPolygon(padded, edges)) continue
+      best = { x_cm: x, y_cm: y }
+      if (distance === 0) return best
+      closest = distance
     }
   }
-  return null
+  return best
+}
+
+export type WallDirection = 'vertical' | 'horizontal'
+
+export function partitionAt(plan: FloorPlanSnapshot, point: Point, direction: WallDirection) {
+  const room = findFurnitureRoom(plan.rooms, {
+    left: point.x_cm, right: point.x_cm, top: point.y_cm, bottom: point.y_cm,
+  })
+  if (!room || room.polygon.length !== 4) return
+  const vertical = direction === 'vertical'
+  const axis = vertical ? 'x_cm' : 'y_cm'
+  const along = vertical ? 'y_cm' : 'x_cm'
+  const coords = [...new Set(room.polygon.map((p) => p[axis]))].sort((a, b) => a - b)
+  const ends = [...new Set(room.polygon.map((p) => p[along]))].sort((a, b) => a - b)
+  if (coords.length !== 2 || ends.length !== 2) return
+  const [lo, hi] = coords
+  const [a, b] = ends
+  const snap = (value: number) => Math.round(value / plan.edit_grid_cm) * plan.edit_grid_cm
+  const split = snap(point[axis])
+  if (split - lo < 120 || hi - split < 120 || b - a < 140) return
+  const at = (u: number, v: number): Point => vertical ? { x_cm: u, y_cm: v } : { x_cm: v, y_cm: u }
+  const start = at(split, a)
+  const end = at(split, b)
+  const crosses = (bounds: Bounds) => segmentIntersectsBounds(start, end, bounds)
+  if (plan.furniture.some((item) => crosses(furnitureBounds(item)))) return
+  if (plan.dock && crosses(dockClearance(plan.dock))) return
+  for (const opening of plan.openings) {
+    const wall = plan.walls.find((w) => w.id === opening.wallId)!
+    if (wall.start[along] !== wall.end[along] || !ends.includes(wall.start[along])) continue
+    const offset = (split - wall.start[axis]) * Math.sign(wall.end[axis] - wall.start[axis])
+    if (offset >= opening.start_offset_cm && offset <= opening.end_offset_cm) return
+  }
+  const center = Math.max(a + 70, Math.min(b - 70, snap(point[along])))
+  const rectangle = (u: number, v: number) => [at(u, a), at(v, a), at(v, b), at(u, b)]
+  const id = Math.min(0, ...plan.rooms.map((r) => r.id)) - 1
+  const rooms = plan.rooms.map((r) => r === room ? { ...r, polygon: rectangle(lo, split) } : r)
+  rooms.push({ id, name: `房间 ${rooms.length + 1}`, polygon: rectangle(split, hi) })
+  const furniture = plan.furniture.map((item) =>
+    item.roomId === room.id && item[axis] > split ? { ...item, roomId: id } : item,
+  )
+  return { start, end, near: at(split, center - 50), far: at(split, center + 50), rooms, furniture,
+    start_offset_cm: center - a - 50, end_offset_cm: center - a + 50 }
 }

@@ -61,6 +61,7 @@ def validate_command(repo: Repository, device: Row, capability: str, value: Any)
 def project_device(device: Row) -> Row:
     return {
         "deviceId": device["device_id"], "type_code": device["type_code"],
+        "name": device["name"], "furnitureId": device["furniture_id"], "roomId": device["room_id"],
         "online_status": device["online_status"], "current_state": device["current_state"],
         "manual_override_until": device["manual_override_until"], "updatedAt": device["updated_at"],
     }

@@ -6,9 +6,8 @@ from ..control.commands import CommandControl, project_device, valid_value, vali
 from ..control.errors import DemoError
 from ..data.repository import Repository, Row, Store, timestamp
 from .audit import record_log
-from .contracts import DeviceCreate, DevicePlacement, DeviceTypeInput
+from .contracts import ACTIVE, DeviceCreate, DevicePlacement, DeviceTypeInput
 from .errors import denied, require
-from .floorplans import ACTIVE
 from .permissions import Actor, authorize_device, device_room, may_see_device
 
 
@@ -99,7 +98,7 @@ class DeviceService:
     def payload(repo: Repository, device: Row) -> Row:
         room = device_room(repo, device)
         return {
-            **project_device(device), "name": device["name"], "furnitureId": device["furniture_id"],
+            **project_device(device),
             "roomId": room["id"], "floorPlanId": room["floor_plan_id"], "fault": device["fault"],
         }
 
@@ -153,20 +152,32 @@ class DeviceService:
         if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
-            if repo.get("device_instance", body.deviceId) is not None:
-                raise DemoError(409, "DEVICE_EXISTS", "设备编号已存在。")
-            require(repo, "device_type", body.type_code)
-            specs = self.specs(repo, body.type_code)
-            if not specs:
-                raise DemoError(422, "NO_CAPABILITIES", "普通家具没有可实例化的设备能力。")
-            self.check_binding(repo, body.deviceId, body.type_code, body)
-            device = self.control.create_device(repo, specs, {
-                "device_id": body.deviceId, "type_code": body.type_code, "name": body.name,
-                "furniture_id": body.furnitureId, "room_id": body.roomId, "fault": body.fault,
-            })
-            record_log(repo, category="device", action="device_create", target=body.deviceId,
-                       detail=f"新建设备「{body.name}」。", actor=actor.identity, role=actor.role)
-            return self.payload(repo, device)
+            return self.create_in_transaction(repo, actor, body)
+
+    def create_in_transaction(self, repo: Repository, actor: Actor, body: DeviceCreate) -> Row:
+        if repo.get("device_instance", body.deviceId) is not None:
+            raise DemoError(409, "DEVICE_EXISTS", "设备编号已存在。")
+        require(repo, "device_type", body.type_code)
+        specs = self.specs(repo, body.type_code)
+        if not specs:
+            raise DemoError(422, "NO_CAPABILITIES", "普通家具没有可实例化的设备能力。")
+        self.check_binding(repo, body.deviceId, body.type_code, body)
+        device = self.control.create_device(repo, specs, {
+            "device_id": body.deviceId, "type_code": body.type_code, "name": body.name,
+            "furniture_id": body.furnitureId, "room_id": body.roomId, "fault": body.fault,
+        })
+        record_log(repo, category="device", action="device_create", target=body.deviceId,
+                   detail=f"新建设备「{body.name}」。", actor=actor.identity, role=actor.role)
+        return self.payload(repo, device)
+
+    def detach(self, repo: Repository, actor: Actor, device_id: str, room_id: int) -> None:
+        self.check_device_write(repo, device_id)
+        device = require(repo, "device_instance", device_id)
+        self.control.update_device(repo, device_id, {
+            "furniture_id": None, "room_id": room_id, "fault": device["fault"],
+        })
+        record_log(repo, category="device", action="device_update", target=device_id,
+                   detail="移除家具，设备保留在原房间。", actor=actor.identity, role=actor.role)
 
     def update(self, role: str, device_id: str, body: DevicePlacement) -> Row:
         if role != "admin":
@@ -176,6 +187,8 @@ class DeviceService:
             moved = (body.furnitureId, body.roomId) != (old["furniture_id"], old["room_id"])
             self.check_device_write(repo, device_id, geometry=moved)
             self.check_binding(repo, device_id, old["type_code"], body)
+            if moved:
+                repo.invalidate_stream()
             device = self.control.update_device(repo, device_id, {
                 "name": body.name, "furniture_id": body.furnitureId, "room_id": body.roomId, "fault": body.fault,
             })

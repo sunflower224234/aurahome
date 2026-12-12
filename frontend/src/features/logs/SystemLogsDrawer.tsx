@@ -56,7 +56,12 @@ function LogEntry({ item, index }: { item: SystemLogItem; index: number }) {
 }
 
 export function SystemLogsDrawer() {
-  const { role, timeOfDay, systemLogs, logsLoading, logsError, setLogsOpen, loadSystemLogs, exportSystemLogsJson } = useSmartHomeStore()
+  const role = useSmartHomeStore((s) => s.role)
+  const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
+  const systemLogs = useSmartHomeStore((s) => s.systemLogs)
+  const logsLoading = useSmartHomeStore((s) => s.logsLoading)
+  const logsError = useSmartHomeStore((s) => s.logsError)
+  const { setLogsOpen, loadSystemLogs, exportSystemLogsJson } = useSmartHomeStore.getState()
   const [category, setCategory] = useState('')
   const [level, setLevel] = useState('')
   const [query, setQuery] = useState('')

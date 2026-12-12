@@ -58,7 +58,7 @@ export const ROBOT_STATE_LABELS: Record<string, string> = {
   cleaning: '清扫中',
   returning: '回充中',
   charging: '充电中',
-  completed: '已完成',
+  completed: '已结束',
   failed: '异常停止',
 }
 

@@ -4,9 +4,9 @@ from ..control.errors import DemoError
 from ..control.telemetry import TelemetryControl
 from ..data.repository import Repository, Row, Store, timestamp
 from .audit import record_log
-from .contracts import RobotPlan, RobotStart
+from .contracts import ACTIVE, RobotPlan, RobotStart
 from .errors import denied, require
-from .floorplans import ACTIVE, check_lock, check_revision, snapshot
+from .floorplans import check_lock, check_revision, snapshot
 from .navigation import Grid, make_paths
 from .permissions import Actor, device_room
 

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { Circle, Group, Layer, Line, Shape } from 'react-konva'
 import type Konva from 'konva'
 import type { DeviceProjection, PlacedFurniture, RobotPlanResponse, Room } from '../../types/smarthome'
-import { roomClip } from './Architecture'
+import { roomClip } from './furnitureGeometry'
 
 export type PoweredFixture = {
   item: PlacedFurniture

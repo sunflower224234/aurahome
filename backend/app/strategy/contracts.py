@@ -14,6 +14,7 @@ Length = Annotated[float, Field(gt=0)]
 Angle = Annotated[float, Field(ge=0, lt=360)]
 Value = bool | int | float | str
 Metric = Literal["temperature", "humidity", "illuminance", "occupancy"]
+ACTIVE = ("cleaning", "returning", "charging")
 Fault = Literal["offline", "timeout", "timeout_once"]
 
 
@@ -88,7 +89,14 @@ class FloorplanCreate(Input):
     dock: Dock | None = None
 
 
+class NewDeviceBinding(Input):
+    furnitureId: Annotated[int, Field(lt=0)]
+    deviceId: DeviceId
+
+
 class FloorplanSave(FloorplanCreate):
+    newDevices: Annotated[list[NewDeviceBinding], Field(max_length=200)] = Field(default_factory=list)
+    detachDeviceIds: Annotated[list[DeviceId], Field(max_length=200)] = Field(default_factory=list)
     id: Positive
     plan_revision: Positive
     edit_grid_cm: GridSize

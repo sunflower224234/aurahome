@@ -1,20 +1,8 @@
 import { Circle, Group, Line, Rect, Shape, Text } from 'react-konva'
 import type { FloorPlanSnapshot, Opening, TimeOfDay, Wall } from '../../types/smarthome'
-import type Konva from 'konva'
-import type { PbrAssetKey } from './pbrAssets'
-import { designWindows } from './furnitureGeometry'
+import { designWindows, roomClip } from './furnitureGeometry'
 import type { WallSpan } from './furnitureGeometry'
 import { BLUEPRINT_THEMES } from '../floorplan3d/blueprintCanvas3d'
-
-export function roomClip(polygon: FloorPlanSnapshot['rooms'][number]['polygon']) {
-  return (context: Konva.Context) => {
-    const [first, ...rest] = polygon
-    context.beginPath()
-    context.moveTo(first.x_cm, first.y_cm)
-    for (const point of rest) context.lineTo(point.x_cm, point.y_cm)
-    context.closePath()
-  }
-}
 
 function wallGeometry(wall: Wall) {
   const dx = wall.end.x_cm - wall.start.x_cm
@@ -44,7 +32,6 @@ export function Floors({
   plan: FloorPlanSnapshot
   width: number
   height: number
-  assets: Partial<Record<PbrAssetKey, HTMLImageElement>>
   timeOfDay?: TimeOfDay
 }) {
   const theme = BLUEPRINT_THEMES[timeOfDay]

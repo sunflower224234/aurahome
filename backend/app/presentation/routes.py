@@ -259,9 +259,15 @@ async def state_snapshot(app: App, actor: Current) -> dict:
 
 @ws.websocket("/ws/state")
 async def state_updates(websocket: WebSocket, app: App, afterSeq: int) -> None:
-    await websocket.accept()
+    # A tab's bearer must take precedence over the browser-wide cookie, as it does for HTTP.
+    protocols = websocket.scope["subprotocols"]
+    tab_auth = "aurahome" in protocols
+    await websocket.accept(subprotocol="aurahome" if tab_auth else None)
     try:
-        session = token(websocket)
+        if tab_auth:
+            session = next((p.removeprefix("bearer.") for p in protocols if p.startswith("bearer.")), None)
+        else:
+            session = token(websocket)
         app.auth.authenticate(session)
     except DemoError as error:
         await websocket.close(code=4401, reason=error.body["code"])
