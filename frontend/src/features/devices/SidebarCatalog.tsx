@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react'
-import { AirVent, Armchair, Blinds, Bot, Lamp, Search, SlidersHorizontal } from 'lucide-react'
+import { AirVent, Armchair, Blinds, Bot, Lamp, SlidersHorizontal } from 'lucide-react'
+import { SearchField } from '../../components/SearchField'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { DeviceProjection } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
@@ -158,21 +159,13 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
           {['全部', '设备', '家具'].map((k) => <button key={k} type="button" aria-pressed={k === kind}
             onClick={() => { setKind(k); setTypeFilter('') }}>{k}</button>)}
         </div>
-        <div className="glass-well catalog-search">
-          <Search className="size-3.5 shrink-0 text-(--text-secondary)" aria-hidden="true" />
-          <input
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            aria-label="搜索"
-            placeholder="搜索"
-            className="min-w-0 w-full bg-transparent text-xs outline-none placeholder:text-(--text-secondary)"
-          />
+        <SearchField label="搜索" value={searchQuery} onChange={setSearchQuery}>
           <select aria-label="设备类型筛选" value={activeType ?? ''} onChange={(event) => setTypeFilter(event.target.value)}
             className="max-w-22 cursor-pointer bg-transparent text-[11px] font-bold">
             <option value="">全部类型</option>
             {availableTypes.map((t) => <option key={t.type_code} value={t.type_code}>{t.display_name}</option>)}
           </select>
-        </div>
+        </SearchField>
         {rooms.length > 0 && (
           <div className="flex flex-wrap gap-1" aria-label="房间">
             {[{ id: null, name: '全屋' }, ...rooms].map(({ id, name }) => (

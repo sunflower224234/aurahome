@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { ChevronRight, Download, RefreshCw, Search, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ChevronRight, Download, RefreshCw, X } from 'lucide-react'
+import { SearchField } from '../../components/SearchField'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import { ROLE_LABELS, RUN_STATUS_LABELS } from '../../utils/labels'
 import { useModal } from '../../utils/useModal'
@@ -76,7 +77,6 @@ export function SystemLogsDrawer() {
   const [level, setLevel] = useState('')
   const [query, setQuery] = useState('')
   const dialogRef = useModal()
-  const search = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadSystemLogs({ category, level, q: query.trim() }), query ? 200 : 0)
@@ -138,15 +138,7 @@ export function SystemLogsDrawer() {
           ))}
         </div>
         <div className="logs-search">
-          <div className="glass-well catalog-search">
-            <Search size={15} aria-hidden="true" />
-            <input ref={search} type="search" aria-label="搜索日志" placeholder="搜索日志" value={query}
-              onChange={(event) => setQuery(event.target.value)} />
-            {query && <button type="button" aria-label="清空搜索" onClick={() => {
-              setQuery('')
-              search.current?.focus()
-            }}><X size={14} /></button>}
-          </div>
+          <SearchField label="搜索日志" value={query} onChange={setQuery} />
           <select className="glass-field" aria-label="级别" value={level} onChange={(event) => setLevel(event.target.value)}>
             <option value="">全部级别</option>
             {Object.entries(levels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
