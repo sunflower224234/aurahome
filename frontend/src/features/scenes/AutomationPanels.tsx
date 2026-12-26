@@ -7,7 +7,6 @@ import {
   ChevronDown,
   Droplets,
   History,
-  Home,
   Map as MapIcon,
   Play,
   RotateCcw,
@@ -342,6 +341,7 @@ export function RobotPanel() {
   const robotPlan = useSmartHomeStore((s) => s.robotPlan)
   const robotTracks = useSmartHomeStore((s) => s.robotTracks)
   const robotStarting = useSmartHomeStore((s) => s.robotStarting)
+  const [planning, setPlanning] = useState(false)
   const { planRobotClean, startRobotClean, stopRobotClean, returnRobotToDock } = useSmartHomeStore.getState()
 
   if (role === 'guest') return <div className="p-4 text-[13px] font-semibold text-(--text-secondary)">访客受限</div>
@@ -362,102 +362,77 @@ export function RobotPanel() {
     (cell(pose.x) !== cell(dock.x_cm) || cell(pose.y) !== cell(dock.y_cm))
   const canRecall = pose?.state === 'cleaning' || stoppedAway
 
+  const target = robotPlan?.targetRoomId ?? null
+  const locked = isRunning || robotStarting || planning
+  const planRoute = async (roomId: number | null) => {
+    setPlanning(true)
+    try {
+      await planRobotClean(roomId)
+    } finally {
+      setPlanning(false)
+    }
+  }
+
   return (
     <div className="automation-panel">
-      <div className="glass-card p-3">
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-2 text-[14px] font-bold text-(--text-primary)">
-            <Bot className="h-4 w-4 text-(--accent-primary)" /> 扫地机器人
+      <section className="glass-well space-y-3 p-3 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-sm font-bold">
+            <Bot size={16} className="shrink-0 text-(--p3-accent)" />{robotDevice.name}
+          </h3>
+          <span className="flex items-center gap-1 font-semibold tabular-nums" title="剩余电量">
+            <Battery size={16} className="text-(--success)" />
+            {battery == null ? '—' : `${Math.round(Number(battery))}%`}
           </span>
-          <span className="glass-status text-(--accent-primary)">
-            {preview ? '路线预览' : stoppedAway ? '已停止' : ROBOT_STATE_LABELS[pose?.state ?? 'standby']}
+        </div>
+        <div className="flex items-center justify-between gap-2 text-(--text-secondary)">
+          <span className="font-semibold text-(--p3-accent)" role="status">
+            {planning ? '规划中…' : preview ? '路线预览' : stoppedAway ? '已停止' : ROBOT_STATE_LABELS[pose?.state ?? 'standby']}
           </span>
+          {reachable > 0 ? (
+            <span className="tabular-nums">{preview ? `共 ${reachable} 格` : `${cleanedCount} / ${reachable} 格 · ${coveragePct}%`}</span>
+          ) : cleanedCount > 0 && <span>已扫 {cleanedCount} 格</span>}
         </div>
-
-        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-          <div className="glass-well px-1 py-2">
-            <div className="flex items-center justify-center gap-1 text-[10px] text-(--text-secondary)">
-              <Battery className="h-3 w-3" /> 电量
-            </div>
-            <div className="p3-metric-sm mt-1">
-              {Math.round(Number(battery))}%
-            </div>
+        {!preview && reachable > 0 && (
+          <div role="progressbar" aria-label="清扫进度" aria-valuenow={coveragePct}
+            className="h-1.5 overflow-hidden rounded-full bg-(--p3-border-subtle)">
+            <div className="h-full bg-(--p3-accent)" style={{ width: `${coveragePct}%` }} />
           </div>
-          <div className="glass-well px-1 py-2">
-            <div className="text-[10px] text-(--text-secondary)">目标格</div>
-            <div className="p3-metric-sm mt-1 text-(--accent-primary)">
-              {reachable || '—'}
-            </div>
-          </div>
-          <div className="glass-well px-1 py-2">
-            <div className="text-[10px] text-(--text-secondary)">{reachable ? '进度' : '已扫格数'}</div>
-            <div className="p3-metric-sm mt-1 text-(--success)">
-              {reachable ? `${coveragePct}%` : cleanedCount}
-            </div>
-          </div>
-        </div>
-      </div>
+        )}
+      </section>
 
-      <div className="space-y-2">
-        <button
-          type="button"
-          disabled={isRunning || robotStarting}
-          onClick={() => void planRobotClean(null)}
-          className="glass-btn-secondary w-full"
-        >
-          <MapIcon className="h-4 w-4" /> 预览路线
-        </button>
-
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={isRunning || robotStarting}
-            onClick={() => void startRobotClean()}
-            className="glass-btn-primary"
-          >
-            <Play className="h-3.5 w-3.5" /> {robotStarting ? '启动中' : '启动清扫'}
+      <section className="space-y-2">
+        <header className="flex items-center justify-between">
+          <h3 className="p3-section-title">清扫范围</h3>
+          <button type="button" disabled={locked} className="automation-create" onClick={() => void planRoute(target)}>
+            <MapIcon size={14} /> 预览路线
           </button>
-          <button
-            type="button"
-            disabled={!canRecall || robotStarting}
-            onClick={() => void returnRobotToDock()}
-            className="glass-btn-secondary"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> 返回充电
-          </button>
+        </header>
+        <div className="flex flex-wrap gap-1.5">
+          {[{ id: null, name: '全屋' }, ...floorplan.rooms].map(({ id, name }) => (
+            <button key={id ?? 'all'} type="button" className="glass-choice" disabled={locked}
+              aria-pressed={target === id} onClick={() => void planRoute(id)}>
+              {name}
+            </button>
+          ))}
         </div>
+      </section>
 
-        {isRunning && (
-          <button
-            type="button"
-            onClick={() => void stopRobotClean()}
-            className="glass-btn-secondary w-full"
-            data-tone="danger"
-          >
-            <Square className="h-3.5 w-3.5" /> 停止清扫
+      <div className="grid grid-cols-2 gap-2">
+        {isRunning ? (
+          <button type="button" onClick={() => void stopRobotClean()} className="glass-btn-secondary" data-tone="danger">
+            <Square size={14} /> 停止清扫
+          </button>
+        ) : (
+          <button type="button" disabled={locked} onClick={() => void startRobotClean()} className="glass-btn-primary">
+            <Play size={14} /> {robotStarting ? '启动中' : '启动清扫'}
           </button>
         )}
+        <button type="button" disabled={!canRecall || robotStarting || planning}
+          onClick={() => void returnRobotToDock()} className="glass-btn-secondary">
+          <RotateCcw size={14} /> 返回充电
+        </button>
       </div>
-
-      {floorplan && floorplan.rooms.length > 0 && (
-        <div className="space-y-2">
-          <div className="p3-section-title">按房间</div>
-          <div className="flex flex-wrap gap-1.5">
-            {floorplan.rooms.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                disabled={isRunning || robotStarting}
-                aria-pressed={robotPlan?.targetRoomId === r.id}
-                onClick={() => void planRobotClean(r.id)}
-                className="glass-btn-secondary"
-              >
-                <Home className="h-3 w-3 text-(--accent-primary)" /> {r.name}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   )
 }
