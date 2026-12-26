@@ -996,6 +996,56 @@ select option {
   color: var(--text-primary);
 }
 
+/* Keep form submission and keyboard selection native across browsers. */
+@supports (appearance: base-select) {
+  select, select::picker(select) { appearance: base-select; }
+  select, .layout-settings select.glass-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  select::picker-icon {
+    content: "";
+    width: 7px;
+    height: 7px;
+    flex: none;
+    margin: -3px 3px 0 auto;
+    border: solid var(--text-secondary);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  select:open::picker-icon { transform: translateY(3px) rotate(225deg); }
+  select::picker(select) {
+    padding: 4px;
+    margin-block: 4px;
+    min-width: max(9rem, anchor-size(width));
+    max-width: min(24rem, 95vw);
+    max-height: min(45dvh, 320px);
+    border: 1px solid var(--p3-border);
+    border-radius: 5px 12px 5px 12px;
+    color: var(--text-primary);
+    background: var(--p3-surface-solid);
+    box-shadow: var(--p3-panel-shadow);
+  }
+  select option {
+    min-height: 34px;
+    padding: 6px 9px;
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    border-radius: 4px 8px 4px 8px;
+  }
+  select option::checkmark { order: 1; margin-left: auto; }
+  select option:checked { font-weight: 700; color: var(--p3-accent); }
+  select option:is(:checked, :hover, :focus-visible) { background: var(--p3-hover-bg); }
+  select option:focus-visible { outline-offset: -2px; }
+}
+
 /* ==========================================================================
    HEADER & ACCOUNT MENU
    ========================================================================== */
@@ -1287,6 +1337,13 @@ select option {
 }
 
 .catalog-search:focus-within { border-color: var(--p3-accent); }
+.catalog-search select {
+  flex: none;
+  width: 80px;
+  padding-left: 7px;
+  border-left: 1px solid var(--p3-border-subtle);
+}
+.catalog-search select::picker(select) { position-area: bottom span-left; justify-self: end; }
 .catalog-filter { min-height: 24px; font-size: 11px; }
 
 .p3-room-label {
@@ -2461,7 +2518,6 @@ input[type="range"]:disabled { opacity: 0.45; }
 }
 
 
-.layout-settings option { background: #0b2552; color: white; }
 .layout-settings { width: min(92vw, 490px); }
 .layout-settings .glass-field { display: block; width: 100%; margin-top: 5px; padding: 7px 10px; }
 .layout-settings p { font-size: 12px; line-height: 1.65; color: var(--text-secondary); }
