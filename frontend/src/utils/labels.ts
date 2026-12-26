@@ -86,14 +86,14 @@ export function formatCapabilityValue(cap: string, val: boolean | number | strin
   return Object.hasOwn(ENUM_LABELS, val) ? ENUM_LABELS[val] : val
 }
 
-const METRIC_LABELS: Record<string, string> = {
+export const METRIC_LABELS: Record<string, string> = {
   illuminance: '光照',
   humidity: '湿度',
   temperature: '温度',
   occupancy: '人体存在',
 }
 
-const OP_LABELS: Record<string, string> = {
+export const OP_LABELS: Record<string, string> = {
   lt: '<',
   lte: '≤',
   gt: '>',

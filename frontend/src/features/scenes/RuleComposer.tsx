@@ -124,8 +124,9 @@ function RuleComposer({ room, close }: { room?: Room; close: () => void }) {
 export function NewRule({ room }: { room?: Room }) {
   const [open, setOpen] = useState(false)
   return <>
-    <button type="button" className="glass-btn-secondary w-full" onClick={() => setOpen(true)}>
-      <Plus size={14} />{room ? '新建联动' : '新建场景'}
+    <button type="button" className={room ? 'env-create' : 'glass-btn-secondary w-full'}
+      aria-label={room ? '新建联动' : undefined} onClick={() => setOpen(true)}>
+      <Plus size={14} aria-hidden="true" />{room ? '新建' : '新建场景'}
     </button>
     {open && <RuleComposer room={room} close={() => setOpen(false)} />}
   </>

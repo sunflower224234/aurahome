@@ -1,3 +1,4 @@
+import { EnvRuleRow } from './EnvRuleRow'
 import { NewRule } from './RuleComposer'
 import { useState } from 'react'
 import {
@@ -168,10 +169,10 @@ export function EnvPanel() {
   const envSamples = useSmartHomeStore((s) => s.envSamples)
   const envRules = useSmartHomeStore((s) => s.envRules)
   const envLogs = useSmartHomeStore((s) => s.envLogs)
-  const { updateEnvContext, saveRule } = useSmartHomeStore.getState()
+  const { updateEnvContext } = useSmartHomeStore.getState()
   const rooms = useSmartHomeStore((s) => s.floorplan?.rooms)
   const [roomId, setRoomId] = useState<number>()
-  const [draft, setDraft] = useState<Record<number, string>>({})
+  const [expandedId, setExpandedId] = useState<number>()
 
   if (role === 'guest') return <div>访客受限</div>
 
@@ -180,7 +181,6 @@ export function EnvPanel() {
   const active = sensed.find((r) => r.id === roomId) ?? sensed[0]
   const sampleList = all.filter((s) => s.roomId === active?.id)
   const rules = envRules.filter((r) => r.roomId === active?.id || r.roomId === null)
-  const operators = { lt: '<', lte: '≤', gt: '>', gte: '≥', eq: '=', ne: '≠' }
 
   return (
     <div className="automation-panel">
@@ -264,41 +264,23 @@ export function EnvPanel() {
         </div>
       </div>
 
-      {role === 'admin' && active && <NewRule key={active.id} room={active} />}
-      {rules.map((rule) => {
-        const condition = rule.condition_config.find((c) => c.metric !== 'occupancy')
-        const lux = condition?.metric === 'illuminance'
-        const temp = condition?.metric === 'temperature'
-        const value = draft[rule.id] ?? ''
-        return (
-          <div key={rule.id} className="glass-well space-y-2 p-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-bold">{rule.name}</span>
-              {condition && <span className="text-(--accent-primary)">
-                {operators[condition.op]} {String(condition.value)} {lux ? 'lx' : temp ? '°C' : '%'}
-              </span>}
-            </div>
-            <div className="flex items-center justify-between gap-1">
-              <span>{rule.condition_config.filter((c) => c.metric === 'occupancy').map((c) =>
-                (c.op === 'eq') === c.value ? '有人 · ' : '无人 · ')}{rule.actions_config.length} 动作 · 优先级 {rule.priority}</span>
-              {role === 'admin' && rule.source !== 'safety' && <button type="button" className="glass-btn-secondary"
-                onClick={() => void saveRule({ ...rule, enabled: !rule.enabled })}>{rule.enabled ? '停用' : '启用'}</button>}
-            </div>
-            {condition && role === 'admin' && rule.source !== 'safety' && (
-              <form className="flex gap-2" onSubmit={(e) => {
-                e.preventDefault()
-                void saveRule({ ...rule, condition_config: rule.condition_config.map((c) =>
-                  c === condition ? { ...c, value: Number(value) } : c) })
-              }}>
-                <input aria-label={lux ? '光照阈值' : temp ? '温度阈值' : '湿度阈值'} type="number" min={temp ? 12 : 0} max={lux ? 300 : temp ? 38 : 100} step="any" required
-                  className="glass-field w-20 px-2 py-1" placeholder={String(condition.value)} value={value}
-                  onChange={(e) => setDraft({ ...draft, [rule.id]: e.target.value })} />
-                <button type="submit" className="glass-btn-primary" disabled={!value}>{lux ? '应用' : temp ? '应用温度' : '应用湿度'}</button>
-              </form>
-            )}
-          </div>
-        )
-      })}
+      {(active || rules.length > 0) && (
+        <section className="space-y-2" aria-label="联动规则">
+          <header className="flex items-center justify-between">
+            <h3 className="p3-section-title">联动规则</h3>
+            {role === 'admin' && active && <NewRule key={active.id} room={active} />}
+          </header>
+          {rules.length > 0 ? (
+            <ul className="glass-well env-rules">
+              {rules.map((rule) => (
+                <EnvRuleRow key={rule.id} rule={rule} editable={role === 'admin' && rule.source !== 'safety'}
+                  expanded={expandedId === rule.id}
+                  onExpand={() => setExpandedId(expandedId === rule.id ? undefined : rule.id)} />
+              ))}
+            </ul>
+          ) : <p className="text-xs text-(--text-secondary)">暂无联动规则</p>}
+        </section>
+      )}
 
       {envLogs.length > 0 && (
         <div className="space-y-2">
