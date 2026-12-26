@@ -2577,6 +2577,13 @@ input[type="range"]:disabled { opacity: 0.45; }
 
 .device-type-sheet-header { border-bottom: 1px solid var(--p3-border-subtle); }
 .device-type-sheet-footer { border-top: 1px solid var(--p3-border-subtle); }
+.action-dialog {
+  width: min(400px, calc(100vw - 32px));
+  padding: 20px;
+  border-color: var(--p3-border);
+  box-shadow: var(--p3-panel-shadow);
+  overflow-wrap: anywhere;
+}
 
 /* ==========================================================================
    RESPONSIVE POLISH (1366×768 & NARROW VIEWPORTS)

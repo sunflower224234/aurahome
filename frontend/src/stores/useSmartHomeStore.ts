@@ -37,6 +37,19 @@ export interface ToastMsg {
   text: string
 }
 
+type Decision = 'confirm' | 'alternative' | 'cancel'
+interface Question {
+  title: string
+  detail: string
+  confirm: string
+  alternative?: string
+  cancel?: string
+  danger?: boolean
+}
+export interface ActiveQuestion extends Question {
+  finish: (result: Decision) => void
+}
+
 interface SmartHomeState {
   role: Role
   authStatus: 'checking' | 'authenticated' | 'unauthenticated'
@@ -87,8 +100,10 @@ interface SmartHomeState {
   filterRoomId: number | null
   searchQuery: string
   toasts: ToastMsg[]
+  question: ActiveQuestion | null
 
   // Actions
+  ask: (options: Question) => Promise<Decision>
   pushToast: (tone: ToastMsg['tone'], text: string) => void
   dismissToast: (id: string) => void
   toggleSound: () => void
@@ -124,7 +139,7 @@ interface SmartHomeState {
   saveDraftFloorplan: () => Promise<boolean>
   finishEditing: (save: boolean) => Promise<void>
   addItemToRoom: (typeCode: string, roomId: number, dropPos?: Point) => void
-  removeFurniture: (itemId: number) => void
+  removeFurniture: (itemId: number) => Promise<void>
   createBlankRoom: (name: string, width: number, height: number) => Promise<void>
 
   // Device control (Link A)
@@ -234,8 +249,8 @@ function draftKey(user: UserProfile, plan: FloorPlanSnapshot) {
   return `aurahome:draft:${user.username}:${plan.id}`
 }
 
-function restoredDraft(user: UserProfile, plan: FloorPlanSnapshot) {
-  const key = draftKey(user, plan)
+async function restoredDraft({ currentUser, ask, pushToast }: SmartHomeState, plan: FloorPlanSnapshot) {
+  const key = draftKey(currentUser!, plan)
   const raw = sessionStorage.getItem(key)
   if (!raw) return
   let draft: FloorPlanSnapshot
@@ -244,14 +259,19 @@ function restoredDraft(user: UserProfile, plan: FloorPlanSnapshot) {
   } catch (err) {
     if (!(err instanceof SyntaxError)) throw err
     sessionStorage.removeItem(key)
-    window.alert('本页草稿损坏，已加载上次保存的户型。')
+    pushToast('error', '草稿损坏，已载入上次保存的户型')
     return
   }
   if (draft?.id === plan.id && draft.plan_revision === plan.plan_revision && Array.isArray(draft.rooms)
       && Array.isArray(draft.furniture) && Array.isArray(draft.walls) && Array.isArray(draft.openings)) {
-    if (window.confirm(`「${plan.name}」有未保存的布置。确定恢复，取消则丢弃草稿。`)) return draft
+    const choice = await ask({
+      title: '发现未保存的布置',
+      detail: `「${plan.name}」有一份草稿，丢弃后无法找回。`,
+      cancel: '恢复草稿', confirm: '丢弃草稿', danger: true,
+    })
+    if (choice !== 'confirm') return draft
   } else {
-    window.alert('户型已更新，旧版本草稿无法直接恢复，已加载最新户型。')
+    pushToast('info', '户型已更新，旧草稿不再适用')
   }
   sessionStorage.removeItem(key)
 }
@@ -289,6 +309,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
   const resetWorkspace = () => {
     ++sessionVersion
+    get().question?.finish('cancel')
     stalePlan = false
     pending.clear()
     retireSocket()
@@ -458,6 +479,16 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     authError: null,
     authLoading: false,
     soundOn: isSoundEnabled(),
+
+    question: null,
+    ask: (options) => new Promise((resolve) => {
+      if (get().question) return resolve('cancel')
+      const finish = (choice: Decision) => {
+        set({ question: null })
+        resolve(choice)
+      }
+      set({ question: { ...options, finish } })
+    }),
 
     pushToast: (tone, text) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -636,7 +667,8 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           if (request !== sessionVersion) return
           stalePlan = false
           const floorplan = activePlan(plans)
-          const restored = floorplan && role === 'admin' ? restoredDraft(get().currentUser!, floorplan) : undefined
+          const restored = floorplan && role === 'admin' ? await restoredDraft(get(), floorplan) : undefined
+          if (request !== sessionVersion) return
           const snapshot = projectSnapshot(snap, floorplan)
           const { devices } = snapshot
           const firstDevice = Object.values(devices).find((d) => d.type_code === 'lamp') ?? Object.values(devices)[0]
@@ -871,7 +903,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       await get().switchPlan(created!.id)
       if (get().floorplan?.id === created!.id) {
         get().setMode('edit')
-        get().pushToast('success', '已建好客厅。先划分房间，再选择智能布置。')
+        get().pushToast('success', '已创建户型')
       }
     },
 
@@ -931,12 +963,19 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       get().selectItem(null, null)
     },
 
-    removeFurniture: (itemId) => {
+    removeFurniture: async (itemId) => {
       const { draftPlan: plan, mode, planSaving } = get()
       if (mode !== 'edit' || !plan || planSaving) return
-      const item = plan.furniture.find((f) => f.id === itemId)!
-      if (item.type_code === 'robot') return
-      if (item.id > 0 && item.deviceId && !window.confirm(`从图上移除「${item.name}」？保存后设备仍在原房间，可从设备列表控制。`)) return
+      const item = plan.furniture.find((f) => f.id === itemId)
+      if (!item || item.type_code === 'robot') return
+      if (item.id > 0 && item.deviceId) {
+        const choice = await get().ask({
+          title: `从户型图移除「${item.name}」？`,
+          detail: '设备仍在原房间，可从设备列表控制。',
+          confirm: '移除', danger: true,
+        })
+        if (choice !== 'confirm' || get().draftPlan !== plan || get().mode !== 'edit' || get().planSaving) return
+      }
       stageDraft({ ...plan, furniture: plan.furniture.filter((f) => f.id !== itemId) })
       get().selectItem(null, null)
     },
@@ -979,7 +1018,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         const created = await api.createType(body)
         if (version !== sessionVersion) return
         set((s) => ({ types: [...s.types, created] }))
-        get().pushToast('success', `已添加「${body.display_name}」，现在可以把它放入房间`)
+        get().pushToast('success', `已添加「${body.display_name}」`)
       } catch (err) {
         if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
         throw err
@@ -1174,14 +1213,21 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         const preview = await api.importFurniture({ ...batch, mode: 'preview' })
         if (version !== sessionVersion) return
         if (!preview.added && !preview.conflicts) {
-          get().pushToast('info', `全部 ${preview.skipped} 件物品均已存在，未重复导入`)
+          get().pushToast('info', `${preview.skipped} 件物品已存在，无需导入`)
           return
         }
-        const summary = `新增 ${preview.added} 件，跳过重复 ${preview.skipped} 件，同名冲突 ${preview.conflicts} 件。`
-        let mode: 'append' | 'replace' = 'append'
-        if (preview.conflicts && window.confirm(summary + '确定更新同房间同类型的同名物品，取消则只追加新物品。')) mode = 'replace'
-        if (mode === 'append' && !preview.added) return
-        if (!window.confirm(summary + (mode === 'append' ? '仅追加新物品，继续吗？' : '将更新冲突项并保留设备绑定，继续吗？'))) return
+        const { added, skipped, conflicts } = preview
+        const choice = await get().ask({
+          title: `导入家具到「${floorplan.name}」`,
+          detail: [
+            added && `新增 ${added} 件`, skipped && `跳过 ${skipped} 件重复物品`,
+            conflicts && `${conflicts} 件同房间同类物品重名。更新时保留设备绑定`,
+          ].filter(Boolean).join('，') + '。',
+          alternative: conflicts && added ? '仅新增' : undefined,
+          confirm: conflicts ? (added ? '新增并更新' : '更新同名项') : '导入',
+        })
+        if (choice === 'cancel' || version !== sessionVersion || get().floorplan !== floorplan) return
+        const mode = conflicts && choice === 'confirm' ? 'replace' : 'append'
         const result = await api.importFurniture({ ...batch, mode })
         if (version !== sessionVersion) return
         await get().bootstrap()

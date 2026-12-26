@@ -144,9 +144,14 @@ export function ScenesPanel() {
                     </span>
                   </div>
                   {run === sceneRuns[0] && held.length > 0 && run.status !== 'running' && sc?.enabled && (
-                    <button className="glass-btn-secondary w-full" type="button" onClick={() => {
+                    <button className="glass-btn-secondary w-full" type="button" onClick={async () => {
                       const names = held.map((id) => devices[id].name).join('、')
-                      if (window.confirm(`解除「${names}」的手动接管，并重新执行整个「${sc.name}」？`)) {
+                      const choice = await useSmartHomeStore.getState().ask({
+                        title: `重新执行「${sc.name}」？`,
+                        detail: `将解除「${names}」的手动接管，并执行全部场景动作。`,
+                        confirm: '恢复自动并执行',
+                      })
+                      if (choice === 'confirm') {
                         void triggerScene(sc.id, held)
                       }
                     }}>恢复自动并重新执行</button>

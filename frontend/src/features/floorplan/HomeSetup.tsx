@@ -143,8 +143,13 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
               <label>门中心距墙起点 (cm)<input className="glass-field" type="number" name="offset" required defaultValue={wall.offset} /></label>
             </div>
             {linked && <p>「{wall.right.name}」有关联设备或规则，暂不能合并。</p>}
-            <button type="button" disabled={linked} className="glass-btn-secondary" onClick={() => {
-              if (window.confirm(`拆除隔墙，合并到「${wall.left.name}」？合并后仅在两个房间均公开时允许访客访问。`)) {
+            <button type="button" disabled={linked} className="glass-btn-secondary" data-tone="danger" onClick={async () => {
+              const choice = await useSmartHomeStore.getState().ask({
+                title: `拆墙并合入「${wall.left.name}」？`,
+                detail: '两个房间都公开时，访客才能访问合并后的房间。',
+                confirm: '拆墙合并', danger: true,
+              })
+              if (choice === 'confirm' && useSmartHomeStore.getState().draftPlan === plan) {
                 addPartition(wall.merged)
                 close()
               }

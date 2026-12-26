@@ -26,9 +26,10 @@ import { SidebarCatalog } from './features/devices/SidebarCatalog'
 import { SystemLogsDrawer } from './features/logs/SystemLogsDrawer'
 import { FloorplanCanvas } from './features/floorplan/FloorplanCanvas'
 import { EnvPanel, RobotPanel, ScenesPanel } from './features/scenes/AutomationPanels'
-import { useSmartHomeStore } from './stores/useSmartHomeStore'
+import { useSmartHomeStore, type ActiveQuestion } from './stores/useSmartHomeStore'
 import type { UserProfile } from './types/smarthome'
 import { ROLE_LABELS } from './utils/labels'
+import { useModal } from './utils/useModal'
 import { triggerP3RSparks, triggerP3RTransition } from './utils/p3rMotion'
 import { playP3RBladeTick } from './utils/sound'
 
@@ -74,6 +75,31 @@ export default function App() {
   )
 }
 
+function ActionDialog({ question }: { question: ActiveQuestion }) {
+  const time = useSmartHomeStore((s) => s.timeOfDay)
+  const dialog = useModal()
+  return (
+    <dialog ref={dialog} className="island device-type-sheet action-dialog" data-time={time}
+      aria-labelledby="decision-title" aria-describedby="decision-detail"
+      onKeyDown={(event) => event.stopPropagation()}
+      onCancel={(event) => { event.preventDefault(); question.finish('cancel') }}>
+      <h2 id="decision-title" className="font-bold">{question.title}</h2>
+      <p id="decision-detail" className="mt-2 text-[13px] leading-relaxed text-(--text-secondary)">{question.detail}</p>
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
+        <button className="glass-btn-secondary" type="button" onClick={() => question.finish('cancel')}>
+          {question.cancel ?? '取消'}
+        </button>
+        {question.alternative && <button type="button" className="glass-btn-secondary"
+          onClick={() => question.finish('alternative')}>{question.alternative}</button>}
+        <button type="button" className={question.danger ? 'glass-btn-secondary' : 'glass-btn-primary'}
+          data-tone={question.danger ? 'danger' : undefined} onClick={() => question.finish('confirm')}>
+          {question.confirm}
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 function Workspace({ user }: { user: UserProfile }) {
   const role = useSmartHomeStore((s) => s.role)
   const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
@@ -83,6 +109,7 @@ function Workspace({ user }: { user: UserProfile }) {
   const wsStatus = useSmartHomeStore((s) => s.wsStatus)
   const toasts = useSmartHomeStore((s) => s.toasts)
   const logsOpen = useSmartHomeStore((s) => s.logsOpen)
+  const question = useSmartHomeStore((s) => s.question)
   const planSaving = useSmartHomeStore((s) => s.planSaving)
   const {
     toggleSound, logout, setLogsOpen, setMode, setRightTab, exportFloorplanJson,
@@ -313,6 +340,7 @@ function Workspace({ user }: { user: UserProfile }) {
       {logsOpen && role !== 'guest' && <SystemLogsDrawer />}
       {newHome && <NewHome close={() => setNewHome(false)} />}
       {addTypeOpen && <AddDeviceTypeModal onClose={() => setAddTypeOpen(false)} />}
+      {question && <ActionDialog question={question} />}
 
       <div role="status" className="home-toast">
         {toast && (
