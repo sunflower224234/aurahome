@@ -2507,6 +2507,28 @@ input[type="range"]:disabled { opacity: 0.45; }
 
 .device-type-sheet-header { border-bottom: 1px solid var(--p3-border-subtle); }
 .device-type-sheet-footer { border-top: 1px solid var(--p3-border-subtle); }
+.device-type-form label { display: grid; gap: 4px; min-width: 0; color: var(--text-secondary); }
+.capability-fields { border-top: 1px solid var(--p3-border-subtle); padding: 12px 0 4px; }
+.capability-main {
+  display: grid;
+  align-items: end;
+  gap: 8px;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) minmax(0, 2fr) auto;
+}
+.capability-default { min-width: 0; color: var(--text-secondary); }
+.remove-row {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 36px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+.remove-row:hover { background: var(--danger-bg); color: var(--danger); }
+@media (width < 640px) {
+  .capability-main { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) auto; }
+  .capability-default { grid-column: 1 / -1; grid-row: 2; }
+}
 .action-dialog {
   width: min(400px, calc(100vw - 32px));
   padding: 20px;
