@@ -1,12 +1,12 @@
-import { useState } from 'react'
-import { Plus, X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Plus, Trash2, X } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { CapabilitySpec, RuleCondition, Room } from '../../types/smarthome'
 import { CAP_LABELS, ENUM_LABELS } from '../../utils/labels'
 import { SCENE_NAMES } from '../../utils/sceneShortcuts'
 import { useModal } from '../../utils/useModal'
 
-const metrics = { temperature: '温度 °C', humidity: '湿度 %', illuminance: '光照 lx', occupancy: '人体' }
+const metrics = { temperature: '温度 °C', humidity: '湿度 %', illuminance: '光照 lx', occupancy: '人体感应' }
 const presetNames: string[] = [...Object.values(SCENE_NAMES), '有人且低光补光', '高湿除湿', '无人关闭照明与空调']
 
 function ActionValue({ spec }: { spec: CapabilitySpec }) {
@@ -29,7 +29,8 @@ function RuleComposer({ room, close }: { room?: Room; close: () => void }) {
   const { devices, types, scenes, envRules, envSamples, saveRule } = useSmartHomeStore.getState()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [rows, setRows] = useState([0])
+  const [rows, setRows] = useState([{ id: 0, index: 0 }])
+  const nextId = useRef(1)
   const [metric, setMetric] = useState<RuleCondition['metric']>()
   const samples = Object.values(envSamples).filter((s) => s.roomId === room?.id)
   const sensor = metric ?? samples[0]?.metric
@@ -49,12 +50,12 @@ function RuleComposer({ room, close }: { room?: Room; close: () => void }) {
         const form = new FormData(e.currentTarget)
         const name = String(form.get('name')).trim()
         if (!name || presetNames.includes(name) || [...scenes, ...envRules].some((r) => r.name === name)) {
-          setError('请输入未使用的名称，避开系统预设名称。')
+          setError('请换一个未使用的名称')
           return
         }
         const values = form.getAll('value')
         const delays = form.getAll('delay')
-        const commands = rows.map((index, i) => {
+        const commands = rows.map(({ index }, i) => {
           const { device, spec } = actions[index]
           const value = spec.data_type === 'boolean' ? values[i] === 'true'
             : spec.data_type === 'enum' ? String(values[i]) : Number(values[i])
@@ -81,8 +82,8 @@ function RuleComposer({ room, close }: { room?: Room; close: () => void }) {
           <label>名称<input className="glass-field" name="name" required maxLength={48} /></label>
           <label>优先级<input className="glass-field" name="priority" type="number" required defaultValue={15} /></label>
         </div>
-        {room && <div className="glass-well grid grid-cols-3 gap-2 p-3">
-          <label>当传感器<select className="glass-field" value={sensor} onChange={(e) => setMetric(e.target.value as RuleCondition['metric'])}>
+        {room && <div className={`glass-well grid gap-2 p-3 ${sensor === 'occupancy' ? 'grid-cols-2' : 'sensor-fields'}`}>
+          <label>传感器<select className="glass-field" value={sensor} onChange={(e) => setMetric(e.target.value as RuleCondition['metric'])}>
             {samples.map((s) => <option value={s.metric} key={s.sensorId}>{metrics[s.metric]}</option>)}
           </select></label>
           {sensor !== 'occupancy' && <label>条件<select name="op" className="glass-field">
@@ -93,24 +94,30 @@ function RuleComposer({ room, close }: { room?: Room; close: () => void }) {
             : <input name="threshold" key={sensor} type="number" className="glass-field" required step="any"
               defaultValue={Number(samples.find((s) => s.metric === sensor)!.value)} />}</label>
         </div>}
-        {available && rows.map((index, i) => (
-          <div key={i} className="glass-well grid grid-cols-2 gap-2 p-3">
-            <label className="col-span-2">执行动作 {i + 1}
-              <select className="glass-field" value={index}
-                onChange={(e) => setRows(rows.map((v, k) => k === i ? Number(e.target.value) : v))}>
-                {actions.map(({ device, spec }, k) => (
-                  <option key={k} value={k}>{device.name} · {CAP_LABELS[spec.cap_key] ?? spec.cap_key}</option>
-                ))}
-              </select>
-            </label>
+        {available && rows.map(({ id, index }, i) => (
+          <div key={id} className="glass-well grid grid-cols-2 gap-2 p-3">
+            <div className="col-span-2 flex items-end gap-2">
+              <label className="min-w-0 flex-1">动作 {i + 1}
+                <select className="glass-field" value={index}
+                  onChange={(e) => setRows(rows.map((row) => row.id === id ? { id, index: Number(e.target.value) } : row))}>
+                  {actions.map(({ device, spec }, k) => (
+                    <option key={k} value={k}>{device.name} · {CAP_LABELS[spec.cap_key] ?? spec.cap_key}</option>
+                  ))}
+                </select>
+              </label>
+              {rows.length > 1 && <button type="button" className="remove-row" aria-label={`移除动作 ${i + 1}`}
+                onClick={() => setRows(rows.filter((row) => row.id !== id))}>
+                <Trash2 size={15} aria-hidden="true" />
+              </button>}
+            </div>
             <label>设置值 <ActionValue key={index} spec={actions[index].spec} /></label>
             <label>延迟 (秒)<input className="glass-field" required name="delay" type="number" min={0} max={300} defaultValue={0} /></label>
           </div>
         ))}
-        {available && <div className="flex gap-2">
-          <button type="button" className="glass-btn-secondary" onClick={() => setRows([...rows, 0])}><Plus size={14} /> 添加动作</button>
-          {rows.length > 1 && <button type="button" className="glass-btn-secondary" onClick={() => setRows(rows.slice(0, -1))}>移除末项</button>}
-        </div>}
+        {available && <button type="button" className="automation-create"
+          onClick={() => setRows([...rows, { id: nextId.current++, index: 0 }])}>
+          <Plus size={14} /> 添加动作
+        </button>}
         {error && <p role="alert">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className="glass-btn-secondary" onClick={close}>取消</button>
@@ -124,9 +131,9 @@ function RuleComposer({ room, close }: { room?: Room; close: () => void }) {
 export function NewRule({ room }: { room?: Room }) {
   const [open, setOpen] = useState(false)
   return <>
-    <button type="button" className={room ? 'env-create' : 'glass-btn-secondary w-full'}
-      aria-label={room ? '新建联动' : undefined} onClick={() => setOpen(true)}>
-      <Plus size={14} aria-hidden="true" />{room ? '新建' : '新建场景'}
+    <button type="button" className="automation-create"
+      aria-label={room ? '新建联动' : '新建场景'} onClick={() => setOpen(true)}>
+      <Plus size={14} aria-hidden="true" />新建
     </button>
     {open && <RuleComposer room={room} close={() => setOpen(false)} />}
   </>

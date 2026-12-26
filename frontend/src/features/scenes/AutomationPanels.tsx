@@ -11,7 +11,6 @@ import {
   Map as MapIcon,
   Play,
   RotateCcw,
-  Sparkles,
   Square,
   Sun,
   Thermometer,
@@ -58,6 +57,7 @@ export function ScenesPanel() {
   const sceneRuns = useSmartHomeStore((s) => s.sceneRuns)
   const envSeason = useSmartHomeStore((s) => s.envSeason)
   const envOutdoorTemp = useSmartHomeStore((s) => s.envOutdoorTemp)
+  const [saving, setSaving] = useState<number>()
   const { triggerScene, updateEnvContext, saveRule } = useSmartHomeStore.getState()
 
   if (role === 'guest') {
@@ -66,83 +66,99 @@ export function ScenesPanel() {
 
   return (
     <div className="automation-panel">
-      <div className="glass-card space-y-3 p-3">
-        <div className="p3-section-title">气候</div>
-        <div className="segments automation-seasons">
-          {(['summer', 'winter', 'spring_autumn'] as Season[]).map((s) => (
-            <button
-              key={s}
-              type="button"
-              disabled={role !== 'admin'}
-              aria-pressed={envSeason === s}
-              onClick={() => void updateEnvContext({ season: s })}
-            >
-              {SEASON_LABELS[s]}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center justify-between text-[12px]">
-          <span className="text-(--text-secondary)">室外温度</span>
-          <span className="p3-metric-sm">{envOutdoorTemp}°C</span>
-        </div>
-        <RangeSlider
-          disabled={role !== 'admin'}
-          aria-label="室外温度"
-          min={-5}
-          max={42}
-          step={1}
-          value={envOutdoorTemp}
-          onChange={(e) => void updateEnvContext({ outdoor_temp: Number(e.target.value) })}
-          className="w-full cursor-pointer"
-        />
-      </div>
-
-      <div className="space-y-2">
-        <div className="p3-section-title">场景</div>
-        {role === 'admin' && <NewRule />}
-        {!scenes.length && <div className="glass-well p-3 text-xs">暂无场景。请管理员在「布置房间」中选择「智能布置」，配置联动后保存。</div>}
-        <div className="space-y-2">
-          {scenes.map((sc) => (
-            <div key={sc.id} className="glass-card flex items-center justify-between gap-2 p-3">
-              <div className="min-w-0">
-                <div className="text-[13px] font-bold text-(--text-primary)">{sc.name}</div>
-                <div className="text-[11px] tabular-nums text-(--text-secondary)">{sc.actions_config.length} 动作</div>
-              </div>
-              {role === 'admin' && <button type="button" className="glass-btn-secondary ml-auto shrink-0"
-                onClick={() => void saveRule({ ...sc, enabled: !sc.enabled })}>{sc.enabled ? '停用' : '启用'}</button>}
+      <section className="space-y-2">
+        <h3 className="p3-section-title">室外环境</h3>
+        {role === 'admin' ? <>
+          <div className="segments automation-seasons">
+            {(['summer', 'winter', 'spring_autumn'] as Season[]).map((s) => (
               <button
+                key={s}
                 type="button"
-                disabled={!sc.enabled}
-                onClick={(event) => {
-                  triggerP3RSparks(event.clientX, event.clientY)
-                  triggerP3RTransition('glass-shatter', sc.name.toUpperCase(), 'SCENE')
-                  void triggerScene(sc.id)
-                }}
-                className="glass-btn-primary shrink-0"
+                aria-pressed={envSeason === s}
+                onClick={() => void updateEnvContext({ season: s })}
               >
-                <Sparkles className="h-3.5 w-3.5" /> 启动
+                {SEASON_LABELS[s]}
               </button>
-            </div>
-          ))}
-        </div>
-      </div>
+            ))}
+          </div>
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="text-(--text-secondary)">室外温度</span>
+            <span className="p3-metric-sm">{envOutdoorTemp}°C</span>
+          </div>
+          <RangeSlider
+            aria-label="室外温度"
+            min={-5}
+            max={42}
+            step={1}
+            value={envOutdoorTemp}
+            onChange={(e) => void updateEnvContext({ outdoor_temp: Number(e.target.value) })}
+            className="w-full cursor-pointer"
+          />
+        </> : <div className="flex justify-between text-sm">
+          <span>{SEASON_LABELS[envSeason]}</span><span>{envOutdoorTemp}°C</span>
+        </div>}
+      </section>
+
+      <section className="space-y-2">
+        <header className="flex items-center justify-between">
+          <h3 className="p3-section-title">场景</h3>
+          {role === 'admin' && <NewRule />}
+        </header>
+        {!scenes.length ? <p className="text-xs text-(--text-secondary)">暂无场景</p> : (
+          <ul className="glass-well automation-list">
+            {scenes.map((sc) => (
+              <li key={sc.id} className="flex items-center gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-semibold">{sc.name}</div>
+                  <span className="text-xs text-(--text-secondary)">
+                    {sc.enabled ? `${sc.actions_config.length} 个动作` : '已停用'}
+                  </span>
+                </div>
+                {role === 'admin' && <button type="button" className="control-switch" role="switch"
+                  aria-label={sc.name} aria-checked={sc.enabled} disabled={saving !== undefined}
+                  title={sc.enabled ? '停用' : '启用'}
+                  onClick={async () => {
+                    setSaving(sc.id)
+                    await saveRule({ ...sc, enabled: !sc.enabled })
+                    setSaving(undefined)
+                  }} />}
+                <button
+                  type="button"
+                  disabled={!sc.enabled || saving === sc.id}
+                  aria-label={`启动${sc.name}`}
+                  onClick={(event) => {
+                    triggerP3RSparks(event.clientX, event.clientY)
+                    triggerP3RTransition('glass-shatter', sc.name.toUpperCase(), 'SCENE')
+                    void triggerScene(sc.id)
+                  }}
+                  className="glass-btn-secondary scene-launch"
+                >
+                  <Play size={13} aria-hidden="true" /> 启动
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {sceneRuns.length > 0 && (
         <div className="space-y-2">
-          <div className="p3-section-title">执行记录</div>
-          <div className="space-y-2">
+          <h3 className="p3-section-title">执行记录</h3>
+          <div className="scene-history">
             {sceneRuns.slice(0, 4).map((run) => {
               const sc = scenes.find((s) => s.id === run.sceneId)
               const held = [...new Set(run.actions.filter((a) => a.status === 'skipped' && a.reason.includes('手动接管')
                 && devices[a.deviceId]?.manual_override_until).map((a) => a.deviceId))]
               return (
-                <div key={run.runId} className="glass-well space-y-2 p-3 text-[12px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-(--text-primary)">{sc?.name ?? '场景'}</span>
-                    <span className="glass-status text-(--accent-primary)">
-                      {RUN_STATUS_LABELS[run.status] ?? run.status}
-                    </span>
-                  </div>
+                <details key={run.runId} className="space-y-2 pb-2 text-xs">
+                  <summary>
+                    <ChevronDown size={13} aria-hidden="true" />
+                    <span className="min-w-0 flex-1 truncate font-semibold">{sc?.name ?? '场景'}</span>
+                    <span className="text-(--text-secondary)">{RUN_STATUS_LABELS[run.status] ?? run.status}</span>
+                    <time dateTime={run.startedAt} className="text-[11px] tabular-nums text-(--text-secondary)">
+                      {new Date(run.startedAt).toLocaleTimeString('zh-CN')}
+                    </time>
+                  </summary>
                   {run === sceneRuns[0] && held.length > 0 && run.status !== 'running' && sc?.enabled && (
                     <button className="glass-btn-secondary w-full" type="button" onClick={async () => {
                       const names = held.map((id) => devices[id].name).join('、')
@@ -164,7 +180,7 @@ export function ScenesPanel() {
                       {logReason(act.reason, envRules)}
                     </div>
                   ))}
-                </div>
+                </details>
               )
             })}
           </div>
@@ -272,7 +288,7 @@ export function EnvPanel() {
             {role === 'admin' && active && <NewRule key={active.id} room={active} />}
           </header>
           {rules.length > 0 ? (
-            <ul className="glass-well env-rules">
+            <ul className="glass-well automation-list">
               {rules.map((rule) => (
                 <EnvRuleRow key={rule.id} rule={rule} editable={role === 'admin' && rule.source !== 'safety'}
                   expanded={expandedId === rule.id}
