@@ -16,12 +16,16 @@ import {
   Sun,
   Thermometer,
   UserCheck,
+  Wifi,
   WifiOff,
 } from 'lucide-react'
 import { RangeSlider } from '../devices/RangeSlider'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { DeviceProjection, RuleItem, Season } from '../../types/smarthome'
-import { CAP_LABELS, ENV_LOG_STATUS_LABELS, formatConditionReason, ROBOT_STATE_LABELS, RUN_STATUS_LABELS } from '../../utils/labels'
+import {
+  CAP_LABELS, ENV_LOG_STATUS_LABELS, formatCapabilityValue, formatConditionReason,
+  METRIC_LABELS, ROBOT_STATE_LABELS, RUN_STATUS_LABELS,
+} from '../../utils/labels'
 import { triggerP3RSparks, triggerP3RTransition } from '../../utils/p3rMotion'
 
 const SEASON_LABELS: Record<Season, string> = {
@@ -165,6 +169,13 @@ export function ScenesPanel() {
   )
 }
 
+const sensorIcons = { temperature: Thermometer, humidity: Droplets, illuminance: Sun, occupancy: UserCheck }
+const sensorRanges = {
+  temperature: { min: 12, max: 38, step: 0.5 },
+  humidity: { min: 20, max: 95, step: 1 },
+  illuminance: { min: 0, max: 300, step: 5 },
+}
+
 export function EnvPanel() {
   const role = useSmartHomeStore((s) => s.role)
   const devices = useSmartHomeStore((s) => s.devices)
@@ -187,85 +198,67 @@ export function EnvPanel() {
 
   return (
     <div className="automation-panel">
-      <div className="space-y-2">
-        <div className="p3-section-title">环境传感</div>
-        {!active && <div className="glass-well p-3 text-xs">暂无传感器。请在「布置房间 → 智能布置」中配置全屋感知与联动并保存。</div>}
-        {active && <select className="glass-field w-full px-2 py-1 text-xs" aria-label="传感房间"
-          value={active.id} onChange={(e) => setRoomId(Number(e.target.value))}>
-          {sensed.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-        </select>}
-        <div className="grid grid-cols-1 gap-2">
-          {sampleList.map((s) => {
-            const stale = s.quality === 'stale'
-            return (
-              <div key={s.sensorId} className="glass-card space-y-2 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[12px]">
-                  <span className="flex items-center gap-1.5 whitespace-nowrap font-semibold text-(--text-primary)">
-                    {s.metric === 'temperature' && <Thermometer className="h-3.5 w-3.5 text-(--accent-primary)" />}
-                    {s.metric === 'humidity' && <Droplets className="h-3.5 w-3.5 text-(--accent-primary)" />}
-                    {s.metric === 'illuminance' && <Sun className="h-3.5 w-3.5 text-(--accent-primary)" />}
-                    {s.metric === 'occupancy' && <UserCheck className="h-3.5 w-3.5 text-(--accent-primary)" />}
-                    {s.metric === 'temperature'
-                      ? '温度'
-                      : s.metric === 'humidity'
-                        ? '湿度'
-                        : s.metric === 'illuminance'
-                          ? '光照'
-                          : '人体'}
-                  </span>
-                  <div className="ml-auto flex items-center gap-1.5">
-                    <span className="p3-metric-sm whitespace-nowrap">
-                      {typeof s.value === 'boolean' ? (s.value ? '有人' : '无人') : `${s.value} ${s.unit ?? ''}`}
+      <section className="space-y-2" aria-label="环境传感">
+        <header className="flex min-h-7 items-center justify-between gap-2">
+          <h3 className="p3-section-title shrink-0">环境传感</h3>
+          {active && (sensed.length === 1 ? (
+            <span className="truncate text-xs text-(--text-secondary)" title={active.name}>{active.name}</span>
+          ) : (
+            <select className="glass-field max-w-3/5 px-2 py-1 text-xs" aria-label="传感房间"
+              value={active.id} onChange={(e) => { setRoomId(Number(e.target.value)); setExpandedId(undefined) }}>
+              {sensed.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+            </select>
+          ))}
+        </header>
+        {!active ? (
+          <p className="text-xs text-(--text-secondary)">
+            {role === 'admin' ? '暂无传感器，可在「智能布置」中添加。' : '暂无传感器'}
+          </p>
+        ) : (
+          <ul className="glass-well env-sensors">
+            {sampleList.map(({ sensorId, metric, quality, value, unit }) => {
+              const stale = quality === 'stale'
+              const Icon = sensorIcons[metric]
+              const label = metric === 'occupancy' ? '人体感应' : METRIC_LABELS[metric]
+              const connectionLabel = (stale ? '恢复' : '断开') + label + '传感器'
+              return (
+                <li key={sensorId}>
+                  <div className="flex items-center gap-1.5 text-[13px]">
+                    <span className="flex shrink-0 items-center gap-1.5 font-semibold">
+                      <Icon size={15} className="text-(--p3-accent)" aria-hidden="true" />{label}
                     </span>
-                    <button
-                      type="button"
-                      disabled={role !== 'admin'}
-                      onClick={() => void updateEnvContext({ sensor: { sensorId: s.sensorId, offline: !stale } })}
-                      className="glass-btn-secondary sensor-offline"
-                      data-tone={stale ? 'danger' : undefined}
-                    >
-                      <WifiOff className="h-3 w-3" /> {stale ? '恢复' : '断线'}
-                    </button>
+                    {metric === 'occupancy' && role === 'admin' ? (
+                      <div className="segments automation-occupancy ml-auto">
+                        {[true, false].map((present) => (
+                          <button type="button" key={String(present)} aria-pressed={value === present}
+                            onClick={() => void updateEnvContext({ sensor: { sensorId, value: present } })}>
+                            {present ? '有人' : '无人'}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="ml-auto font-semibold tabular-nums">
+                        {formatCapabilityValue(metric, value, unit)}
+                      </span>
+                    )}
+                    {role === 'admin' ? (
+                      <button type="button" className="sensor-connection" data-offline={stale}
+                        title={connectionLabel} aria-label={connectionLabel}
+                        onClick={() => void updateEnvContext({ sensor: { sensorId, offline: !stale } })}>
+                        {stale ? <WifiOff size={15} /> : <Wifi size={15} />}
+                      </button>
+                    ) : stale && <span className="text-xs text-(--warning)">离线</span>}
                   </div>
-                </div>
-                {typeof s.value === 'boolean' ? (
-                  <div className="segments automation-occupancy">
-                    <button
-                      type="button"
-                      aria-pressed={s.value}
-                      disabled={role !== 'admin'}
-                      onClick={() => void updateEnvContext({ sensor: { sensorId: s.sensorId, value: true } })}
-                    >
-                      有人
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={!s.value}
-                      disabled={role !== 'admin'}
-                      onClick={() => void updateEnvContext({ sensor: { sensorId: s.sensorId, value: false } })}
-                    >
-                      无人
-                    </button>
-                  </div>
-                ) : (
-                  <RangeSlider
-                    disabled={role !== 'admin'}
-                    aria-label={s.metric}
-                    min={s.metric === 'temperature' ? 12 : s.metric === 'humidity' ? 20 : 0}
-                    max={s.metric === 'temperature' ? 38 : s.metric === 'humidity' ? 95 : 300}
-                    step={s.metric === 'temperature' ? 0.5 : s.metric === 'humidity' ? 1 : 5}
-                    value={Number(s.value)}
-                    onChange={(e) =>
-                      void updateEnvContext({ sensor: { sensorId: s.sensorId, value: Number(e.target.value) } })
-                    }
-                    className="w-full cursor-pointer"
-                  />
-                )}
-              </div>
-            )
-          })}
-        </div>
-      </div>
+                  {role === 'admin' && metric !== 'occupancy' && (
+                    <RangeSlider aria-label={label} {...sensorRanges[metric]} value={Number(value)}
+                      onChange={(event) => void updateEnvContext({ sensor: { sensorId, value: Number(event.target.value) } })} />
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
 
       {(active || rules.length > 0) && (
         <section className="space-y-2" aria-label="联动规则">
