@@ -1,4 +1,4 @@
-import type { FloorPlanSnapshot, PlacedFurniture, Point, Room, Wall } from '../../types/smarthome'
+import type { DeviceType, FloorPlanSnapshot, PlacedFurniture, Point, Room, Wall } from '../../types/smarthome'
 
 import type Konva from 'konva'
 
@@ -196,10 +196,78 @@ export function partitionAt(plan: FloorPlanSnapshot, point: Point, direction: Wa
   const rectangle = (u: number, v: number) => [at(u, a), at(v, a), at(v, b), at(u, b)]
   const id = Math.min(0, ...plan.rooms.map((r) => r.id)) - 1
   const rooms = plan.rooms.map((r) => r === room ? { ...r, polygon: rectangle(lo, split) } : r)
-  rooms.push({ id, name: `房间 ${rooms.length + 1}`, polygon: rectangle(split, hi) })
+  rooms.push({ id, is_public: false, name: `房间 ${rooms.length + 1}`, polygon: rectangle(split, hi) })
   const furniture = plan.furniture.map((item) =>
     item.roomId === room.id && item[axis] > split ? { ...item, roomId: id } : item,
   )
   return { start, end, near: at(split, center - 50), far: at(split, center + 50), rooms, furniture,
     start_offset_cm: center - a - 50, end_offset_cm: center - a + 50 }
+}
+
+
+export function placeItem(plan: FloorPlanSnapshot, type: DeviceType, roomId: number, drop?: Point) {
+  const room = plan.rooms.find((r) => r.id === roomId)!
+  const { default_w_cm: w_cm, default_h_cm: h_cm, type_code } = type
+  const robot = type_code === 'robot'
+  const position = robot ? plan.dock : findFurniturePosition(
+    room, plan.furniture, w_cm, h_cm, plan.dock, plan.edit_grid_cm, drop,
+  )
+  if (!position) return
+  const names = new Set(plan.furniture.map((item) => item.name))
+  const base = (room.name + type.display_name).slice(0, 110)
+  let name = base
+  for (let n = 2; names.has(name); n++) name = base + ' ' + n
+  const id = Math.min(0, ...plan.furniture.map((item) => item.id)) - 1
+  const item = {
+    id, roomId, type_code, name, x_cm: position.x_cm, y_cm: position.y_cm, w_cm, h_cm,
+    rot_deg: 0, blocks_robot: type.category === 'furniture', deviceId: null,
+  }
+  return { ...plan, furniture: [...plan.furniture, item] }
+}
+
+
+// Only full shared edges between two rectangles can be moved or removed independently.
+export function partitions(plan: FloorPlanSnapshot) {
+  return plan.walls.flatMap((wall) => {
+    const door = plan.openings.find((o) => o.wallId === wall.id && o.id === 'door-' + wall.id)
+    if (!door) return []
+    const vertical = wall.start.x_cm === wall.end.x_cm
+    const axis = vertical ? 'x_cm' : 'y_cm'
+    const along = vertical ? 'y_cm' : 'x_cm'
+    const split = wall.start[axis]
+    const a = wall.start[along], b = wall.end[along]
+    const adjacent = plan.rooms.filter(({ polygon }) =>
+      polygon.length === 4 && polygon.every((p) => p[along] === a || p[along] === b)
+      && polygon.filter((p) => p[axis] === split).length === 2
+      && new Set(polygon.map((p) => p[axis])).size === 2)
+    if (adjacent.length !== 2) return []
+    const [left, right] = adjacent.sort((r, s) => Math.min(...r.polygon.map((p) => p[axis])) - Math.min(...s.polygon.map((p) => p[axis])))
+    const lo = Math.min(...left.polygon.map((p) => p[axis]))
+    const hi = Math.max(...right.polygon.map((p) => p[axis]))
+    const rectangle = left.polygon.map((p) => p[axis] === split ? { ...p, [axis]: hi } : p)
+    const merged: FloorPlanSnapshot = {
+      ...plan,
+      rooms: plan.rooms.filter((r) => r !== right).map((r) => r === left
+        ? { ...left, is_public: left.is_public && right.is_public, polygon: rectangle } : r),
+      walls: plan.walls.filter((w) => w !== wall),
+      openings: plan.openings.filter((o) => o !== door),
+      furniture: plan.furniture.map((f) => f.roomId === right.id ? { ...f, roomId: left.id } : f),
+    }
+    const move = (value: number, offset: number) => {
+      if (value < lo + 120 || value > hi - 120 || offset < 70 || offset > b - a - 70) return
+      const result = partitionAt(merged, vertical ? { x_cm: value, y_cm: a + offset } : { y_cm: value, x_cm: a + offset },
+        vertical ? 'vertical' : 'horizontal')
+      if (!result) return
+      const newRoom = result.rooms.at(-1)!
+      return {
+        ...plan,
+        walls: plan.walls.map((w) => w === wall ? { ...wall, start: result.start, end: result.end } : w),
+        openings: plan.openings.map((o) => o === door ? { ...o, start_offset_cm: result.start_offset_cm, end_offset_cm: result.end_offset_cm } : o),
+        rooms: plan.rooms.map((r) => r === left ? { ...left, polygon: result.rooms.find((s) => s.id === left.id)!.polygon }
+          : r === right ? { ...right, polygon: newRoom.polygon } : r),
+        furniture: result.furniture.map((f) => f.roomId === newRoom.id ? { ...f, roomId: right.id } : f),
+      }
+    }
+    return [{ id: wall.id, left, right, split, offset: door.start_offset_cm + 50, merged, move }]
+  })
 }

@@ -222,6 +222,10 @@ def test_full_blank_reset_geometry_and_atomic_furniture_import(client):
     error(client.post("/api/furniture/import", json=broken), 422, "INVALID_GEOMETRY")
     assert expect(client.get(plan_path)) == plan
     imported = expect(client.post("/api/furniture/import", json=exported), 201)
+    assert imported["plan_revision"] == 1 and len(imported["furniture"]) == 1
+    fresh = {**exported["furniture"][0], "name": "新增茶几", "type_code": "table",
+             "x_cm": 75, "y_cm": 90, "w_cm": 30, "h_cm": 30}
+    imported = expect(client.post("/api/furniture/import", json={**exported, "furniture": [fresh]}), 201)
     assert imported["plan_revision"] == 2 and len(imported["furniture"]) == 2
     mismatch = expect(client.put(plan_path, json=plan), 409)["error"]
     assert mismatch["code"] == "PLAN_REVISION_MISMATCH"
@@ -273,6 +277,15 @@ def test_blank_room_editor_atomic_binding_and_detach(client):
     assert retained["furnitureId"] is None and retained["roomId"] == room_id
     assert retained["current_state"]["power"] is True
     assert expect(client.get("/api/devices/desk-lamp/state-logs"))[0]["value"] is True
+    current = expect(client.get(path))
+    restore = {**current, "furniture": [*current["furniture"], lamp],
+               "newDevices": [{"furnitureId": -1, "deviceId": "desk-lamp-2", "reuse": True}]}
+    error(client.put(path, json=restore), 422, "INVALID_BINDING")
+    assert expect(client.get(path)) == current
+    restore["newDevices"][0]["deviceId"] = "desk-lamp"
+    restored = expect(client.put(path, json=restore))
+    assert restored["furniture"][-1]["deviceId"] == "desk-lamp"
+    assert expect(client.get("/api/devices/desk-lamp"))["current_state"]["power"] is True
 
 
 def test_moving_bound_lamp_to_private_room_invalidates_public_view(client):
@@ -845,3 +858,74 @@ def test_stream_retention_and_interrupted_work_recovery(database_url):
             with client.websocket_connect(f"/ws/state?afterSeq={snapshot['seq'] + 10_000}") as socket:
                 socket.receive_json()
         assert future.value.code == 4409
+
+
+def test_custom_home_sensors_scenes_robot_and_visibility(client):
+    original = expect(client.get("/api/floorplans/1"))
+    room = {"id": -1, "name": "客厅", "polygon": [
+        {"x_cm": x, "y_cm": y} for x, y in [(0, 0), (800, 0), (800, 560), (0, 560)]]}
+    plan = expect(client.post("/api/floorplans", json={
+        "name": "新家", "width_cm": 800, "height_cm": 560, "rooms": [room],
+        "dock": {"id": "d", "x_cm": 60, "y_cm": 60},
+    }), 201)
+    path = f"/api/floorplans/{plan['id']}"
+    assert not plan["rooms"][0]["is_public"]
+    login(client, "guest")
+    error(client.get(path), 403, "FORBIDDEN")
+    assert plan["id"] not in [p["id"] for p in expect(client.get("/api/floorplans"))]
+    login(client, "admin")
+    rid = plan["rooms"][0]["id"]
+    plan["rooms"][0].update(name="起居室", is_public=True)
+    plan["smartSetup"] = True
+    plan["newDevices"] = []
+    for index, code in enumerate(("robot", "lamp", "ac", "curtain"), 1):
+        plan["furniture"].append({"id": -index, "name": code, "type_code": code, "roomId": rid,
+                                  "x_cm": 60 + 150 * (index - 1), "y_cm": 60, "w_cm": 30, "h_cm": 30})
+        plan["newDevices"].append({"deviceId": f"test-{code}", "furnitureId": -index})
+    saved = expect(client.put(path, json=plan))
+    assert expect(client.get("/api/floorplans/1")) == original
+    assert len(expect(client.get("/api/env/latest", params={"roomId": rid}))["envSamples"]) == 4
+    scenes = [s for s in expect(client.get("/api/scenes")) if s["roomId"] == rid]
+    assert len(scenes) == 3
+    assert all(a["deviceId"].startswith("test-") for s in scenes for a in s["actions_config"])
+    rules = [r for r in expect(client.get("/api/env/rules")) if r["roomId"] == rid]
+    assert len(rules) == 3
+    humidity = next(r for r in rules if r["name"] == "高湿除湿")
+    humidity["condition_config"][0]["value"] = 83
+    rule_path = f"/api/env/rules/{humidity['id']}"
+    updated = expect(client.put(rule_path, json=humidity))
+    error(client.post("/api/scenes", json={
+        "name": "跨户型", "roomId": rid,
+        "actions_config": [{"deviceId": LAMP, "capability": "power", "value": True}],
+    }), 422, "CROSS_PLAN_RULE")
+    saved["furniture"][1]["name"] = "阅读灯"
+    saved = expect(client.put(path, json={**saved, "smartSetup": True}))
+    assert len(expect(client.get("/api/scenes"))) == 6
+    assert len(expect(client.get("/api/env/rules"))) == 6
+    assert expect(client.get(rule_path)) == updated
+    assert [s for s in expect(client.get("/api/scenes")) if s["roomId"] == rid] == scenes
+    assert expect(client.get("/api/devices/test-lamp"))["name"] == "阅读灯"
+    route = expect(client.post("/api/robots/test-robot/plan", json={
+        "floorPlanId": saved["id"], "plan_revision": saved["plan_revision"]}), 201)
+    assert route["reachableTargetCellCount"] > 1
+    login(client, "guest")
+    assert expect(client.get(path))["rooms"][0]["name"] == "起居室"
+    error(client.put(path, json={**saved, "smartSetup": True}), 403, "FORBIDDEN")
+
+
+def test_import_preview_duplicate_replace_binding_and_collision(client):
+    items = expect(client.get("/api/furniture/export", params={"floorPlanId": 1}))
+    url = "/api/furniture/import"
+    preview = expect(client.post(url, json={**items, "mode": "preview"}), 201)
+    assert preview == {"skipped": 12, "added": 0, "conflicts": 0, "replaced": 0}
+    assert expect(client.post(url, json=items), 201)["plan_revision"] == 1
+    lamp = items["furniture"][0]
+    items["furniture"] = [{**lamp, "x_cm": 350}]
+    assert expect(client.post(url, json={**items, "mode": "preview"}), 201)["conflicts"] == 1
+    assert expect(client.post(url, json=items), 201)["plan_revision"] == 1
+    updated = expect(client.post(url, json={**items, "mode": "replace"}), 201)
+    assert updated["replaced"] == 1 and updated["furniture"][0]["deviceId"] == MAIN_LAMP
+    items.update(plan_revision=2, furniture=[{**lamp, "name": "重复灯", "x_cm": 350}])
+    error(client.post(url, json=items), 422, "INVALID_GEOMETRY")
+    assert len(expect(client.get("/api/devices"))) == 8
+    assert expect(client.get("/api/floorplans/1"))["plan_revision"] == 2

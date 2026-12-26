@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { ApiError, api, openStateSocket, setAuthToken, setUnauthorizedHandler } from '../api/client'
-import { findFurniturePosition, placementRoom, furnitureBounds, newLayoutId } from '../features/floorplan/furnitureGeometry'
+import { findFurniturePosition, placementRoom, furnitureBounds, newLayoutId, placeItem, findFurnitureRoom } from '../features/floorplan/furnitureGeometry'
 import { triggerP3RTransition } from '../utils/p3rMotion'
 import { sceneKeyFor, type SceneKey } from '../utils/sceneShortcuts'
 import { isSoundEnabled, playDoorSound, playDropSound, playRobotStart, playSceneChord, playToggleSound, setSoundEnabled } from '../utils/sound'
@@ -18,6 +18,7 @@ import type {
   RobotPose,
   RobotTrack,
   Role,
+  RuleDraft,
   RuleItem,
   SceneRun,
   Season,
@@ -61,7 +62,9 @@ interface SmartHomeState {
   seq: number
   floorplan: FloorPlanSnapshot | null
   draftPlan: FloorPlanSnapshot | null
+  plans: FloorPlanSnapshot[]
   draftHistory: FloorPlanSnapshot[]
+  redoHistory: FloorPlanSnapshot[]
   dirty: boolean
 
   types: DeviceType[]
@@ -109,15 +112,20 @@ interface SmartHomeState {
   loadStateLogs: (deviceId: string) => Promise<void>
 
   // Floorplan editing (Link B)
-  updateDraftFurniture: (id: number, patch: Partial<Pick<PlacedFurniture, 'x_cm' | 'y_cm' | 'rot_deg'>>) => boolean
+  updateDraftFurniture: (id: number, patch: Partial<Pick<PlacedFurniture, 'x_cm' | 'y_cm' | 'rot_deg' | 'w_cm' | 'h_cm'>>) => boolean
   addPartition: (next: FloorPlanSnapshot) => void
   undoDraft: () => void
+  redoDraft: () => void
+  switchPlan: (id: number) => Promise<void>
+  prepareHome: (plan: FloorPlanSnapshot, roomIds: number[], codes: string[]) => string | void
+  restoreDevice: (device: DeviceProjection) => void
+  renameItem: (id: number, name: string) => void
   toggleOpening: (openingId: string) => Promise<void>
   saveDraftFloorplan: () => Promise<boolean>
   finishEditing: (save: boolean) => Promise<void>
   addItemToRoom: (typeCode: string, roomId: number, dropPos?: Point) => void
   removeFurniture: (itemId: number) => void
-  createBlankRoomIfEmpty: () => Promise<void>
+  createBlankRoom: (name: string, width: number, height: number) => Promise<void>
 
   // Device control (Link A)
   sendDeviceCommand: (deviceId: string, capability: string, value: boolean | number | string) => Promise<void>
@@ -125,18 +133,17 @@ interface SmartHomeState {
   registerDeviceType: (body: DeviceType) => Promise<void>
 
   // F5 / E1 / E2 / Demo
-  triggerScene: (sceneId: number) => Promise<void>
+  triggerScene: (sceneId: number, release?: string[]) => Promise<void>
   updateEnvContext: (patch: {
     season?: Season
     outdoor_temp?: number
     sensor?: { sensorId: string; value?: boolean | number; offline?: boolean }
   }) => Promise<void>
-  updateEnvRuleThreshold: (rule: RuleItem, metric: string, value: number) => Promise<void>
+  saveRule: (rule: RuleDraft) => Promise<string | void>
   planRobotClean: (targetRoomId?: number | null) => Promise<void>
   startRobotClean: (wholeHome?: boolean) => Promise<void>
   stopRobotClean: () => Promise<void>
   returnRobotToDock: () => Promise<void>
-  resetDemoPreset: (preset: 'full' | 'blank') => Promise<void>
   exportFloorplanJson: () => Promise<void>
   importFloorplanJson: (raw: string) => Promise<void>
 
@@ -165,7 +172,7 @@ function emptyWorkspace() {
     seq: 0,
     floorplan: null,
     draftPlan: null,
-    draftHistory: [],
+    plans: [], draftHistory: [], redoHistory: [],
     dirty: false,
 
     types: [],
@@ -198,13 +205,55 @@ function emptyWorkspace() {
   } satisfies Partial<SmartHomeState>
 }
 
-function projectSnapshot(snap: StateSnapshot) {
+function inPlan(plan: FloorPlanSnapshot, device: DeviceProjection) {
+  return device.furnitureId == null
+    ? plan.rooms.some((r) => r.id === device.roomId)
+    : plan.furniture.some((f) => f.id === device.furnitureId)
+}
+
+function rulesFor(plan: FloorPlanSnapshot | null, devices: SmartHomeState['devices'], rules: RuleItem[]) {
+  if (!plan) return []
+  return rules.filter((rule) => rule.roomId === null
+    ? rule.actions_config.every((action) => Object.hasOwn(devices, String(action.deviceId)))
+    : plan.rooms.some((r) => r.id === rule.roomId))
+}
+
+function projectSnapshot(snap: StateSnapshot, plan: FloorPlanSnapshot | null) {
+  const devices = snap.devices.filter((d) => plan && inPlan(plan, d))
+  const samples = snap.envSamples.filter((sample) => plan?.rooms.some((r) => r.id === sample.roomId))
+  const tracks = snap.robotTracks.filter((track) => track.pose.floorPlanId === plan?.id)
   return {
     seq: snap.seq,
-    devices: Object.fromEntries(snap.devices.map((device) => [device.deviceId, device])),
-    envSamples: Object.fromEntries(snap.envSamples.map((sample) => [sample.sensorId, sample])),
-    robotTracks: Object.fromEntries(snap.robotTracks.map((track) => [track.pose.robotId, track])),
+    devices: Object.fromEntries(devices.map((device) => [device.deviceId, device])),
+    envSamples: Object.fromEntries(samples.map((sample) => [sample.sensorId, sample])),
+    robotTracks: Object.fromEntries(tracks.map((track) => [track.pose.robotId, track])),
   }
+}
+
+function draftKey(user: UserProfile, plan: FloorPlanSnapshot) {
+  return `aurahome:draft:${user.username}:${plan.id}`
+}
+
+function restoredDraft(user: UserProfile, plan: FloorPlanSnapshot) {
+  const key = draftKey(user, plan)
+  const raw = sessionStorage.getItem(key)
+  if (!raw) return
+  let draft: FloorPlanSnapshot
+  try {
+    draft = JSON.parse(raw)
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err
+    sessionStorage.removeItem(key)
+    window.alert('本页草稿损坏，已加载上次保存的户型。')
+    return
+  }
+  if (draft?.id === plan.id && draft.plan_revision === plan.plan_revision && Array.isArray(draft.rooms)
+      && Array.isArray(draft.furniture) && Array.isArray(draft.walls) && Array.isArray(draft.openings)) {
+    if (window.confirm(`「${plan.name}」有未保存的布置。确定恢复，取消则丢弃草稿。`)) return draft
+  } else {
+    window.alert('户型已更新，旧版本草稿无法直接恢复，已加载最新户型。')
+  }
+  sessionStorage.removeItem(key)
 }
 
 function downloadJson(data: object, filename: string) {
@@ -260,9 +309,13 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
   setUnauthorizedHandler(() => expireSession())
 
+  const activeKey = () => 'aurahome:active:' + get().currentUser!.username
+  const activePlan = (plans: FloorPlanSnapshot[]) =>
+    plans.find((p) => p.id === Number(sessionStorage.getItem(activeKey()))) ?? plans[0] ?? null
+
   const stageDraft = (next: FloorPlanSnapshot) => {
     set((s) => ({
-      draftPlan: next,
+      draftPlan: next, redoHistory: [],
       draftHistory: [...s.draftHistory.slice(-19), s.draftPlan!],
       dirty: true,
     }))
@@ -277,7 +330,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     const controllable = new Set(types.filter((type) => type.capabilities.length).map((type) => type.type_code))
     const bindings = plan.furniture
       .filter((item) => item.id < 0 && controllable.has(item.type_code))
-      .map((item) => ({ furnitureId: item.id, deviceId: `dev-${newLayoutId()}` }))
+      .map((item) => ({ furnitureId: item.id, deviceId: item.deviceId ?? `dev-${newLayoutId()}`, reuse: Boolean(item.deviceId) }))
     const saved = await api.saveFloorplan(plan, bindings, detach)
     if (version !== sessionVersion) return false
     const binding = bindings.find((b) => b.furnitureId === selectedFurnitureId)
@@ -285,7 +338,15 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       binding ? item.deviceId === binding.deviceId : item.id === selectedFurnitureId,
     )
     stalePlan = false
-    set({ floorplan: saved, draftPlan: saved, draftHistory: [], dirty: false, robotPlan: null })
+    set((s) => ({
+      plans: s.plans.map((p) => p.id === saved.id ? saved : p),
+      floorplan: saved, draftPlan: saved, draftHistory: [], redoHistory: [], dirty: false, robotPlan: null,
+      filterRoomId: null,
+    }))
+    if (plan.smartSetup || bindings.length || detach.length) {
+      await get().bootstrap()
+      if (version !== sessionVersion || get().loadFailed) return false
+    }
     if (selectedFurnitureId !== null) get().selectItem(selected?.id ?? null, selected?.deviceId ?? null)
     return true
   }
@@ -359,14 +420,14 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
               api.getStateSnapshot(), api.getFloorplans(), api.getTypes(),
             ])
             if (id !== connectionId) return
-            const snapshot = projectSnapshot(snap)
+            const floorplan = activePlan(plans)
+            const snapshot = projectSnapshot(snap, floorplan)
             const followRobot = get().followRobot && snap.robotTracks.some(({ pose }) =>
               pose.state === 'cleaning' || pose.state === 'returning',
             )
-            const floorplan = plans[0] ?? null
             const { dirty, planSaving, selectedDeviceId } = get()
             set({
-              ...snapshot, followRobot, types,
+              ...snapshot, followRobot, types, plans,
               ...(!dirty && !planSaving && { floorplan, draftPlan: floorplan }),
             })
             if (selectedDeviceId && snapshot.devices[selectedDeviceId]) void get().loadStateLogs(selectedDeviceId)
@@ -526,7 +587,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       set((s) => ({
         mode,
         draftPlan: s.floorplan,
-        draftHistory: [],
+        draftHistory: [], redoHistory: [],
         dirty: false,
       }))
     },
@@ -574,8 +635,9 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           ])
           if (request !== sessionVersion) return
           stalePlan = false
-          const floorplan = plans[0] ?? null
-          const snapshot = projectSnapshot(snap)
+          const floorplan = activePlan(plans)
+          const restored = floorplan && role === 'admin' ? restoredDraft(get().currentUser!, floorplan) : undefined
+          const snapshot = projectSnapshot(snap, floorplan)
           const { devices } = snapshot
           const firstDevice = Object.values(devices).find((d) => d.type_code === 'lamp') ?? Object.values(devices)[0]
           const selectedDeviceId = get().selectedDeviceId && devices[get().selectedDeviceId!]
@@ -584,17 +646,19 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           const selectedFurnitureId = selectedDeviceId ? devices[selectedDeviceId]?.furnitureId ?? null : null
 
           set({
-            floorplan,
-            draftPlan: floorplan,
-            draftHistory: [],
-            dirty: false,
+            plans, floorplan,
+            draftPlan: restored ?? floorplan,
+            draftHistory: restored ? [floorplan!] : [],
+            redoHistory: [],
+            dirty: Boolean(restored),
+            ...(restored && { mode: 'edit' }),
             types,
             ...snapshot,
             envSeason: envLatest.season,
             envOutdoorTemp: envLatest.outdoor_temp,
-            scenes,
+            scenes: rulesFor(floorplan, devices, scenes),
             sceneRuns: [],
-            envRules,
+            envRules: rulesFor(floorplan, devices, envRules),
             envLogs: [],
             filterRoomId: null,
             searchQuery: '',
@@ -639,11 +703,22 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         if (rightTab === 'scenes') {
           const [sceneRuns, climate] = await Promise.all([api.getSceneRuns(), api.getEnvLatest()])
           if (session !== sessionVersion || request !== panelRequest) return
-          set({ sceneRuns, envSeason: climate.season, envOutdoorTemp: climate.outdoor_temp })
+          const latest = get().sceneRuns[0]
+          const finished = latest?.status === 'running' && sceneRuns.find((r) => r.runId === latest.runId && r.status !== 'running')
+          if (finished) {
+            const n = finished.actions.filter((a) => a.status === 'success').length
+            const manual = finished.actions.filter((a) => a.reason.includes('手动接管'))
+            const reason = manual.length ? ` · ${get().devices[manual[0].deviceId].name}手动接管` : ''
+            get().pushToast(finished.status === 'success' ? 'success' : 'info', `场景执行成功 ${n}/${finished.actions.length}${reason}`)
+          }
+          const ids = new Set(get().scenes.map((s) => s.id))
+          set({ sceneRuns: sceneRuns.filter((run) => ids.has(run.sceneId)), envSeason: climate.season, envOutdoorTemp: climate.outdoor_temp })
         } else {
           const [envLogs, envRules] = await Promise.all([api.getEnvLogs(20), api.getEnvRules()])
           if (session !== sessionVersion || request !== panelRequest) return
-          set({ envLogs, envRules })
+          const rules = rulesFor(get().floorplan, get().devices, envRules)
+          const ids = new Set(rules.map((r) => r.id))
+          set({ envLogs: envLogs.filter((log) => ids.has(log.ruleId)), envRules: rules })
         }
       } catch (err) {
         if (session === sessionVersion && request === panelRequest) console.error('面板刷新失败', err)
@@ -683,7 +758,11 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         }
       }
       if (!room) {
-        get().pushToast('error', '位置重叠或超出房间，请选择空位')
+        get().pushToast('error', '物品重叠或超出房间，请调整位置或尺寸')
+        return false
+      }
+      if (current.id < 0 && current.deviceId && room.id !== current.roomId) {
+        get().pushToast('info', '请先保存放回的设备，再移动到其他房间。')
         return false
       }
       stageDraft({
@@ -700,9 +779,22 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (!previous || s.planSaving) return s
       const draftHistory = s.draftHistory.slice(0, -1)
       const removed = s.selectedFurnitureId !== null && !previous.furniture.some((item) => item.id === s.selectedFurnitureId)
-      return { draftPlan: previous, draftHistory, dirty: previous !== s.floorplan,
+      return { draftPlan: previous, draftHistory, redoHistory: [...s.redoHistory, s.draftPlan!], dirty: previous !== s.floorplan,
         ...(removed && { selectedFurnitureId: null, selectedDeviceId: null, stateLogs: [] }) }
     }),
+
+    redoDraft: () => set((s) => {
+      const next = s.redoHistory.at(-1)
+      if (!next || s.planSaving) return s
+      return { draftPlan: next, draftHistory: [...s.draftHistory, s.draftPlan!], dirty: true,
+        redoHistory: s.redoHistory.slice(0, -1), selectedFurnitureId: null, selectedDeviceId: null, stateLogs: [] }
+    }),
+
+    renameItem: (id, name) => {
+      const plan = get().draftPlan!
+      if (!name || get().planSaving || plan.furniture.find((item) => item.id === id)!.name === name) return
+      stageDraft({ ...plan, furniture: plan.furniture.map((item) => item.id === id ? { ...item, name } : item) })
+    },
 
     toggleOpening: async (openingId) => {
       const { mode, draftPlan, floorplan, role } = get()
@@ -741,72 +833,102 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (get().mode !== 'edit' || get().planSaving) return
       if (save && get().dirty && !await get().saveDraftFloorplan()) return
       if (stalePlan) {
+        sessionStorage.removeItem(draftKey(get().currentUser!, get().floorplan!))
         set({ mode: 'monitor', draftHistory: [], dirty: false, draftPlan: null, floorplan: null })
         await get().bootstrap()
         return
       }
       const selected = get().selectedFurnitureId
       if (!save && selected !== null && selected < 0) get().selectItem(null, null)
-      set((state) => ({ mode: 'monitor', draftPlan: state.floorplan, draftHistory: [], dirty: false }))
+      set((state) => ({ mode: 'monitor', draftPlan: state.floorplan, draftHistory: [], redoHistory: [], dirty: false }))
     },
 
-    createBlankRoomIfEmpty: async () => {
-      await runPlanMutation(async (version) => {
-        const created = await api.createFloorplan({
-          name: '新建空白演练户型',
-          width_cm: 800,
-          height_cm: 560,
-          edit_grid_cm: 20,
-          robot_grid_cm: 40,
-          walls: [
-            { id: 'w-n', start: { x_cm: 0, y_cm: 0 }, end: { x_cm: 800, y_cm: 0 }, thickness_cm: 10 },
-            { id: 'w-e', start: { x_cm: 800, y_cm: 0 }, end: { x_cm: 800, y_cm: 560 }, thickness_cm: 10 },
-            { id: 'w-s', start: { x_cm: 800, y_cm: 560 }, end: { x_cm: 0, y_cm: 560 }, thickness_cm: 10 },
-            { id: 'w-w', start: { x_cm: 0, y_cm: 560 }, end: { x_cm: 0, y_cm: 0 }, thickness_cm: 10 },
-          ],
-          openings: [],
-          rooms: [
-            {
-              id: -1,
-              name: '新建客厅',
-              polygon: [
-                { x_cm: 0, y_cm: 0 },
-                { x_cm: 800, y_cm: 0 },
-                { x_cm: 800, y_cm: 560 },
-                { x_cm: 0, y_cm: 560 },
-              ],
-            },
-          ],
-          furniture: [],
+    switchPlan: async (id) => {
+      if (get().planSaving || get().loading || id === get().floorplan?.id) return
+      sessionStorage.setItem(activeKey(), String(id))
+      resetWorkspace()
+      set({ ...emptyWorkspace(), timeOfDay: get().timeOfDay })
+      await get().bootstrap()
+    },
+
+    createBlankRoom: async (name, width, height) => {
+      const polygon = [
+        { x_cm: 0, y_cm: 0 }, { x_cm: width, y_cm: 0 },
+        { x_cm: width, y_cm: height }, { x_cm: 0, y_cm: height },
+      ]
+      let created: FloorPlanSnapshot
+      const ok = await runPlanMutation(async () => {
+        created = await api.createFloorplan({
+          name, width_cm: width, height_cm: height, edit_grid_cm: 20, robot_grid_cm: 40,
+          walls: polygon.map((start, i) => ({
+            id: `w-${i}`, start, end: polygon[(i + 1) % 4], thickness_cm: 10,
+          })),
+          openings: [], rooms: [{ id: -1, name: '客厅', is_public: false, polygon }], furniture: [],
           dock: { id: 'dock-01', x_cm: 60, y_cm: 60, rot_deg: 0 },
         })
-        if (version !== sessionVersion) return
-        set({ floorplan: created, draftPlan: created, draftHistory: [], dirty: false, mode: 'edit' })
-        get().pushToast('success', '房间已建好，可以开始摆家具了')
       })
+      if (!ok) return
+      await get().switchPlan(created!.id)
+      if (get().floorplan?.id === created!.id) {
+        get().setMode('edit')
+        get().pushToast('success', '已建好客厅。先划分房间，再选择智能布置。')
+      }
     },
 
     addItemToRoom: (typeCode, roomId, dropPos) => {
       const { mode, draftPlan: plan, types, planSaving } = get()
       if (mode !== 'edit' || !plan || planSaving) return
       const type = types.find((item) => item.type_code === typeCode)!
-      const room = plan.rooms.find((item) => item.id === roomId)!
-      const { default_w_cm: w_cm, default_h_cm: h_cm } = type
-      const position = findFurniturePosition(room, plan.furniture, w_cm, h_cm, plan.dock, plan.edit_grid_cm, dropPos)
-      if (!position) {
-        get().pushToast('error', `「${room.name}」没有足够空间放置${type.display_name}`)
-        return
-      }
-      const id = Math.min(0, ...plan.furniture.map((item) => item.id)) - 1
-      const names = new Set(plan.furniture.map((item) => item.name))
-      const base = room.name + type.display_name
-      let name = base
-      for (let n = 2; names.has(name); n++) name = `${base} ${n}`
-      const item = { id, roomId, type_code: typeCode, name, ...position, w_cm, h_cm,
-        rot_deg: 0, blocks_robot: type.category === 'furniture', deviceId: null }
-      stageDraft({ ...plan, furniture: [...plan.furniture, item] })
-      get().selectItem(id, null)
+      const next = placeItem(plan, type, roomId, dropPos)
+      if (!next) return get().pushToast('error', `当前房间没有足够空间放置${type.display_name}`)
+      stageDraft(next)
+      get().selectItem(next.furniture.at(-1)!.id, null)
       playDropSound()
+    },
+
+    restoreDevice: (device) => {
+      const { draftPlan, types, planSaving } = get()
+      if (planSaving) return
+      const type = types.find((t) => t.type_code === device.type_code)!
+      const next = placeItem(draftPlan!, type, device.roomId!)
+      if (!next) return get().pushToast('error', '原房间空间不足，请调整布局后再放回。')
+      const item = next.furniture.at(-1)!
+      item.deviceId = device.deviceId
+      item.name = device.name!
+      stageDraft(next)
+      get().selectItem(item.id, device.deviceId)
+    },
+
+    prepareHome: (plan, roomIds, codes) => {
+      const { types, devices } = get()
+      let next = plan
+      for (const code of codes) {
+        const type = types.find((t) => t.type_code === code)!
+        let targets = roomIds
+        if (code === 'robot') {
+          if (Object.values(devices).some((d) => d.type_code === code)) continue
+          const { x_cm: x, y_cm: y } = next.dock!
+          const dockRoom = findFurnitureRoom(next.rooms, { left: x, right: x, top: y, bottom: y })
+          if (!dockRoom) return '请先将充电桩放在房间内。'
+          targets = [dockRoom.id]
+        }
+        for (const target of targets) {
+          if (next.furniture.some((f) => f.type_code === code && f.roomId === target)) continue
+          const placed = placeItem(next, type, target)
+          if (!placed) return `「${plan.rooms.find((r) => r.id === target)!.name}」放不下${type.display_name}，请减少设备或调整布局。`
+          const detached = Object.values(devices).find((d) => d.type_code === code && d.roomId === target
+            && !d.furnitureId && !next.furniture.some((f) => f.deviceId === d.deviceId))
+          if (detached) {
+            const item = placed.furniture.at(-1)!
+            item.deviceId = detached.deviceId
+            item.name = detached.name!
+          }
+          next = placed
+        }
+      }
+      if (next.furniture.length > 200) return '每个户型最多放置 200 件物品，请减少设备。'
+      stageDraft(next)
+      get().selectItem(null, null)
     },
 
     removeFurniture: (itemId) => {
@@ -814,7 +936,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (mode !== 'edit' || !plan || planSaving) return
       const item = plan.furniture.find((f) => f.id === itemId)!
       if (item.type_code === 'robot') return
-      if (item.deviceId && !window.confirm(`从图上移除「${item.name}」？保存后设备仍在原房间，可从设备列表控制。`)) return
+      if (item.id > 0 && item.deviceId && !window.confirm(`从图上移除「${item.name}」？保存后设备仍在原房间，可从设备列表控制。`)) return
       stageDraft({ ...plan, furniture: plan.furniture.filter((f) => f.id !== itemId) })
       get().selectItem(null, null)
     },
@@ -864,23 +986,29 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
     },
 
-    triggerScene: async (sceneId) => {
+    triggerScene: async (sceneId, release = []) => {
       if (get().role === 'guest') return
       const request = sessionVersion
       playSceneChord()
       try {
+        if (release.length) {
+          await Promise.all(release.map((id) => api.releaseOverride(id)))
+          if (request !== sessionVersion) return
+        }
         const run = await api.runScene(sceneId)
-        const scene = get().scenes.find((s) => s.id === sceneId)
         if (request !== sessionVersion) return
+        ++panelRequest
+        const scene = get().scenes.find((s) => s.id === sceneId)
         const key = scene ? sceneKeyFor(scene) : null
         set((s) => ({
-          sceneRuns: [run, ...s.sceneRuns],
+          rightTab: 'scenes',
+          sceneRuns: [run, ...s.sceneRuns.filter((r) => r.runId !== run.runId)],
           lastSceneKey: key,
           timeOfDay: key === 'sleep' ? 'night' : key === 'home' ? 'sunset' : s.timeOfDay,
         }))
-        get().pushToast('success', `已触发「${scene?.name ?? '场景'}」`)
+        get().pushToast('info', `已触发「${scene?.name ?? '场景'}」`)
       } catch (err) {
-        get().pushToast('error', getErrorMsg(err))
+        if (request === sessionVersion) get().pushToast('error', getErrorMsg(err))
       }
     },
 
@@ -897,19 +1025,21 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
     },
 
-    updateEnvRuleThreshold: async (rule, metric, value) => {
+    saveRule: async (rule) => {
       const version = sessionVersion
       try {
-        const updated = await api.updateEnvRule({
-          ...rule,
-          condition_config: rule.condition_config.map((c) => (c.metric === metric ? { ...c, value } : c)),
-        })
+        const saved = await api.saveRule(rule)
         if (version !== sessionVersion) return
         ++panelRequest
-        set((s) => ({ envRules: s.envRules.map((r) => (r.id === updated.id ? updated : r)) }))
-        get().pushToast('success', `规则「${updated.name}」已更新`)
+        const key = saved.trigger_type === 'manual' ? 'scenes' : 'envRules'
+        const list = get()[key]
+        set({ [key]: rule.id ? list.map((r) => r.id === saved.id ? saved : r) : [...list, saved] })
+        get().pushToast('success', `「${saved.name}」已${saved.enabled ? '保存' : '停用'}`)
       } catch (err) {
-        if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
+        if (version !== sessionVersion) return
+        const message = getErrorMsg(err)
+        get().pushToast('error', message)
+        return message
       }
     },
 
@@ -1001,19 +1131,6 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
     },
 
-    resetDemoPreset: async (preset) => {
-      await runPlanMutation(async (version) => {
-        await api.resetDemo(preset)
-        if (version !== sessionVersion) return
-        pending.clear()
-        ++panelRequest
-        ++historyRequest
-        set({ ...emptyWorkspace(), timeOfDay: get().timeOfDay, planSaving: true, mode: preset === 'blank' ? 'edit' : 'monitor' })
-        await get().bootstrap()
-        if (version === sessionVersion && !get().loadFailed) get().pushToast('success', preset === 'full' ? '已恢复完整演示' : '已切换到空白房间')
-      })
-    },
-
     exportFloorplanJson: async () => {
       const { floorplan: plan, dirty } = get()
       if (!plan) return
@@ -1053,15 +1170,22 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           rot_deg: f.rot_deg ?? 0,
           blocks_robot: Boolean(f.blocks_robot),
         }))
-        const imported = await api.importFurniture({
-          floorPlanId: floorplan.id,
-          plan_revision: floorplan.plan_revision,
-          furniture: items,
-        })
+        const batch = { floorPlanId: floorplan.id, plan_revision: floorplan.plan_revision, furniture: items }
+        const preview = await api.importFurniture({ ...batch, mode: 'preview' })
         if (version !== sessionVersion) return
-        const saved = { ...floorplan, furniture: imported.furniture, plan_revision: imported.plan_revision }
-        set({ floorplan: saved, draftPlan: saved, robotPlan: null })
-        get().pushToast('success', `已导入 ${items.length} 件家具`)
+        if (!preview.added && !preview.conflicts) {
+          get().pushToast('info', `全部 ${preview.skipped} 件物品均已存在，未重复导入`)
+          return
+        }
+        const summary = `新增 ${preview.added} 件，跳过重复 ${preview.skipped} 件，同名冲突 ${preview.conflicts} 件。`
+        let mode: 'append' | 'replace' = 'append'
+        if (preview.conflicts && window.confirm(summary + '确定更新同房间同类型的同名物品，取消则只追加新物品。')) mode = 'replace'
+        if (mode === 'append' && !preview.added) return
+        if (!window.confirm(summary + (mode === 'append' ? '仅追加新物品，继续吗？' : '将更新冲突项并保留设备绑定，继续吗？'))) return
+        const result = await api.importFurniture({ ...batch, mode })
+        if (version !== sessionVersion) return
+        await get().bootstrap()
+        if (version === sessionVersion && !get().loadFailed) get().pushToast('success', `新增 ${result.added} 件，更新 ${result.replaced} 件`)
       })
     },
 
@@ -1070,6 +1194,8 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
       if (ev.type === 'device_state') {
         const d = ev.payload as DeviceProjection
+        const plan = get().floorplan
+        if (!plan || !inPlan(plan, d)) return set({ seq: ev.seq })
         set((s) => ({
           seq: ev.seq,
           devices: {
@@ -1086,12 +1212,14 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         finishCommand(res)
       } else if (ev.type === 'env_sample') {
         const sample = ev.payload as EnvSample
+        if (!get().floorplan?.rooms.some((r) => r.id === sample.roomId)) return set({ seq: ev.seq })
         set((s) => ({
           seq: ev.seq,
           envSamples: { ...s.envSamples, [sample.sensorId]: sample },
         }))
       } else if (ev.type === 'robot_pose') {
         const pose = ev.payload as RobotPose
+        if (get().floorplan?.id !== pose.floorPlanId) return set({ seq: ev.seq })
         set((s) => {
           const prev = s.robotTracks[pose.robotId]
           const sameTask = prev && prev.pose.taskId === pose.taskId
@@ -1115,4 +1243,13 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
     },
   }
+})
+
+
+// Tab-local drafts are independent for each account, plan and committed revision.
+useSmartHomeStore.subscribe((state, previous) => {
+  if (state.role !== 'admin' || !state.floorplan || state.draftPlan === previous.draftPlan) return
+  const key = draftKey(state.currentUser!, state.floorplan)
+  if (state.dirty) sessionStorage.setItem(key, JSON.stringify(state.draftPlan))
+  else sessionStorage.removeItem(key)
 })

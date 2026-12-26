@@ -57,6 +57,7 @@ export interface Opening {
 }
 
 export interface Room {
+  is_public: boolean
   id: number
   name: string
   polygon: Point[]
@@ -84,6 +85,7 @@ export interface PlacedFurniture {
 }
 
 export interface FloorPlanSnapshot {
+  smartSetup?: boolean
   id: number
   name: string
   plan_revision: number
@@ -233,6 +235,8 @@ export interface RuleItem {
   actions_config: Array<Record<string, unknown>>
   enabled: boolean
 }
+
+export type RuleDraft = Omit<RuleItem, 'id' | 'revision'> & { id?: number; revision?: number }
 
 export interface SceneRun {
   runId: string

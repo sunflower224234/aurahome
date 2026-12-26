@@ -20,13 +20,16 @@ class TelemetryControl:
         return EnvironmentSimulator.valid_value(metric, value)
 
     @staticmethod
-    def sample(repo: Repository, sensors: Row, selected: Iterable[str]) -> None:
+    def sample(repo: Repository, sensors: Row, selected: Iterable[str]) -> list[Row]:
         now = timestamp()
+        batch = []
         for sensor_id in selected:
             sample = repo.add(
                 "env_sample", sensor_id=sensor_id, sampled_at=now, **EnvironmentSimulator.sample(sensors[sensor_id]),
             )
             repo.emit("env_sample", sensor_id, env_payload(sample), now)
+            batch.append(sample)
+        return batch
 
     @staticmethod
     def pose(

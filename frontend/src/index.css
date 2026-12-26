@@ -2398,3 +2398,21 @@ input[type="range"]:disabled { opacity: 0.45; }
     transition-duration: 0.01ms !important;
   }
 }
+
+
+.home-picker {
+  width: 100%;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+}
+.home-picker option, .layout-settings option { background: #0b2552; color: white; }
+.layout-settings { width: min(92vw, 490px); }
+.layout-settings .glass-field { display: block; width: 100%; margin-top: 5px; padding: 7px 10px; }
+.layout-settings p { font-size: 12px; line-height: 1.65; color: var(--text-secondary); }
+.layout-settings input[type="checkbox"] { accent-color: var(--p3-accent); width: 15px; height: 15px; }
+.layout-settings [role="alert"] { color: var(--danger); }
+.furnish-rooms { flex: 1; min-width: 96px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.furnish-rooms button { flex-shrink: 0; }

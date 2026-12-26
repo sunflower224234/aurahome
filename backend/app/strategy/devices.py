@@ -170,6 +170,23 @@ class DeviceService:
                    detail=f"新建设备「{body.name}」。", actor=actor.identity, role=actor.role)
         return self.payload(repo, device)
 
+    def rename(self, repo: Repository, device_id: str, name: str) -> None:
+        device = repo.update("device_instance", device_id, name=name, updated_at=timestamp())
+        self.control.publish_device(repo, device)
+
+    def reattach(self, repo: Repository, actor: Actor, device_id: str, item: Row) -> None:
+        old = require(repo, "device_instance", device_id)
+        if old["furniture_id"] is not None or old["room_id"] != item["room_id"]:
+            raise DemoError(422, "INVALID_BINDING", "只能放回本房间中尚未绑定家具的设备。")
+        self.check_device_write(repo, device_id)
+        body = DevicePlacement(furnitureId=item["id"], name=item["name"], fault=old["fault"])
+        self.check_binding(repo, device_id, old["type_code"], body)
+        self.control.update_device(repo, device_id, {
+            "name": body.name, "furniture_id": body.furnitureId, "room_id": None, "fault": body.fault,
+        })
+        record_log(repo, category="device", action="device_update", target=device_id,
+                   detail="将原设备重新放回户型。", actor=actor.identity, role=actor.role)
+
     def detach(self, repo: Repository, actor: Actor, device_id: str, room_id: int) -> None:
         self.check_device_write(repo, device_id)
         device = require(repo, "device_instance", device_id)

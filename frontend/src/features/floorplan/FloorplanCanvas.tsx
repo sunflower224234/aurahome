@@ -188,9 +188,10 @@ function PartitionGuide({ plan, view, direction, onDone }: {
   )
 }
 
-export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }) {
+export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: () => void; onNewHome: () => void }) {
   const floorplan = useSmartHomeStore((s) => s.floorplan)
   const draftPlan = useSmartHomeStore((s) => s.draftPlan)
+  const redoHistory = useSmartHomeStore((s) => s.redoHistory)
   const draftHistory = useSmartHomeStore((s) => s.draftHistory)
   const dirty = useSmartHomeStore((s) => s.dirty)
   const mode = useSmartHomeStore((s) => s.mode)
@@ -220,7 +221,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   const {
     setTimeOfDay, setFollowRobot, setMode, setRightTab, startRobotClean, stopRobotClean, selectItem,
     sendDeviceCommand, updateDraftFurniture, undoDraft, toggleOpening, finishEditing, addItemToRoom,
-    removeFurniture, createBlankRoomIfEmpty,
+    removeFurniture, redoDraft, saveDraftFloorplan,
   } = useSmartHomeStore.getState()
 
   const editing = mode === 'edit'
@@ -330,13 +331,18 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
   useEffect(() => {
     if (!editing) return
     const handleShortcut = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.shiftKey || event.altKey || document.querySelector('dialog[open]')) return
+      if (event.defaultPrevented || event.altKey || planSaving || document.querySelector('dialog[open]')) return
       if (event.target instanceof HTMLElement && (event.target.closest('input, textarea, select') || event.target.isContentEditable)) return
       const key = event.key.toLowerCase()
       if (key === 'escape') setPartition(null)
-      if ((event.ctrlKey || event.metaKey) && key === 'z') {
+      if ((event.ctrlKey || event.metaKey) && ['z', 'y', 's'].includes(key)) {
         event.preventDefault()
-        undoDraft()
+        if (key === 's') void saveDraftFloorplan()
+        else if (key === 'y' || event.shiftKey) redoDraft()
+        else undoDraft()
+      } else if (key === 'delete' && selectedFurnitureId !== null) {
+        event.preventDefault()
+        removeFurniture(selectedFurnitureId)
       } else if (!view3d && !event.ctrlKey && !event.metaKey && key === 'r') {
         const selected = plan?.furniture.find((item) => item.id === selectedFurnitureId && item.type_code !== 'robot')
         if (!selected || planSaving) return
@@ -346,7 +352,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
     }
     window.addEventListener('keydown', handleShortcut)
     return () => window.removeEventListener('keydown', handleShortcut)
-  }, [editing, plan, planSaving, selectedFurnitureId, undoDraft, updateDraftFurniture, view3d])
+  }, [editing, plan, planSaving, selectedFurnitureId, undoDraft, redoDraft, saveDraftFloorplan, removeFurniture, updateDraftFurniture, view3d])
 
   useEffect(() => {
     const element = containerRef.current
@@ -381,7 +387,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
             </button>
           )}
           {!loading && !loadFailed && role === 'admin' && (
-            <button type="button" disabled={planSaving} onClick={() => void createBlankRoomIfEmpty()} className="glass-btn-primary">
+            <button type="button" disabled={planSaving} onClick={onNewHome} className="glass-btn-primary">
               <Plus size={15} aria-hidden="true" /> 新建房间
             </button>
           )}
@@ -473,6 +479,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
             </button>
           ))}
           <button type="button" className={TOOL} disabled={!draftHistory.length || editLocked} onClick={undoDraft} title="Ctrl+Z"><Undo2 size={14} aria-hidden="true" /> 撤销</button>
+          <button type="button" className={TOOL} disabled={!redoHistory.length || editLocked} onClick={redoDraft} title="Ctrl+Y">重做</button>
           <button type="button" className={TOOL} disabled={!selectedFurniture || editLocked} onClick={() => rotateFurniture(selectedFurniture!.id)} title="R"><RotateCw size={14} aria-hidden="true" /> 旋转</button>
           <button type="button" className={TOOL + ' edit-delete'} disabled={!selectedFurniture || editLocked} onClick={() => void removeFurniture(selectedFurniture!.id)}><Trash2 size={14} aria-hidden="true" /> 删除</button>
           {dirty && <button type="button" className={TOOL} disabled={planSaving} onClick={() => void finishEditing(false)}>放弃</button>}
@@ -685,7 +692,7 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
                 <ConsoleArt key={c.id} x={c.x} y={c.y} w={c.w} h={c.h} rotation={c.rotation} />
               ))}
               {plant && <PlantArt x={(plant.left + plant.right) / 2} y={(plant.top + plant.bottom) / 2} />}
-              {plan.dock && robotDevice && (
+              {plan.dock && (robotDevice || robotFurniture) && (
                 <Group x={plan.dock.x_cm} y={plan.dock.y_cm} rotation={plan.dock.rot_deg}>
                   <Rect x={-25} y={-19} width={50} height={38} cornerRadius={6}
                     fill="#dce8fb" stroke="#143884" strokeWidth={1.5}
@@ -785,11 +792,11 @@ export function FloorplanCanvas({ onOpenAddType }: { onOpenAddType: () => void }
               })}
             </Layer>
 
-            {robotPosition && robotDevice && (
+            {robotPosition && (robotDevice || robotFurniture) && (
               <Layer {...view}>
                 <Group {...robotPosition}
-                  onClick={() => selectItem(robotFurniture?.id ?? null, robotDevice.deviceId)}
-                  onTap={() => selectItem(robotFurniture?.id ?? null, robotDevice.deviceId)}
+                  onClick={() => selectItem(robotFurniture?.id ?? null, robotDevice?.deviceId ?? null)}
+                  onTap={() => selectItem(robotFurniture?.id ?? null, robotDevice?.deviceId ?? null)}
                   onMouseEnter={(event) => {
                     const stage = event.target.getStage()
                     if (stage) stage.container().style.cursor = 'pointer'

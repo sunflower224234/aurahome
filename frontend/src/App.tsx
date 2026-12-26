@@ -9,7 +9,6 @@ import {
   Layers,
   LogOut,
   Plus,
-  RefreshCw,
   Sliders,
   Sparkles,
   Thermometer,
@@ -22,6 +21,7 @@ import { P3RTransitionStage } from './components/P3RTransitionStage'
 import { AuthSplash, LoginScreen } from './features/auth/LoginScreen'
 import { AddDeviceTypeModal } from './features/devices/AddDeviceTypeModal'
 import { DeviceInspector } from './features/devices/DeviceInspector'
+import { NewHome } from './features/floorplan/HomeSetup'
 import { SidebarCatalog } from './features/devices/SidebarCatalog'
 import { SystemLogsDrawer } from './features/logs/SystemLogsDrawer'
 import { FloorplanCanvas } from './features/floorplan/FloorplanCanvas'
@@ -36,8 +36,7 @@ const ACCOUNT_ACTIONS = [
   { id: 'add', text: '新增设备类型', Icon: Plus },
   { id: 'export', text: '导出家具配置', Icon: Download },
   { id: 'import', text: '导入家具配置', Icon: Upload },
-  { id: 'full', text: '恢复完整演示', Icon: RefreshCw },
-  { id: 'blank', text: '切换空白房间', Icon: Layers },
+  { id: 'blank', text: '新建空白户型', Icon: Layers },
 ] as const
 
 const TAB_WATERMARK = {
@@ -86,10 +85,12 @@ function Workspace({ user }: { user: UserProfile }) {
   const logsOpen = useSmartHomeStore((s) => s.logsOpen)
   const planSaving = useSmartHomeStore((s) => s.planSaving)
   const {
-    toggleSound, logout, setLogsOpen, setMode, setRightTab, resetDemoPreset, exportFloorplanJson,
+    toggleSound, logout, setLogsOpen, setMode, setRightTab, exportFloorplanJson,
     importFloorplanJson, dismissToast,
   } = useSmartHomeStore.getState()
 
+  const [newHome, setNewHome] = useState(false)
+  const openNewHome = () => setNewHome(true)
   const [addTypeOpen, setAddTypeOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -216,12 +217,7 @@ function Workspace({ user }: { user: UserProfile }) {
                       if (id === 'add') setAddTypeOpen(true)
                       else if (id === 'export') void exportFloorplanJson()
                       else if (id === 'import') fileInputRef.current?.click()
-                      else {
-                        const target = id === 'full' ? '恢复完整演示' : '切换空白房间'
-                        if (!window.confirm(`${target}将清空当前户型、设备、场景、规则及历史数据，未保存的布置也会丢失。确定继续？`)) return
-                        triggerP3RTransition('slash-ribbon', id === 'full' ? 'RESET DEMO' : 'BLANK ROOM')
-                        void resetDemoPreset(id)
-                      }
+                      else openNewHome()
                     }}
                   >
                     <Icon size={15} aria-hidden="true" /> {text}
@@ -265,10 +261,10 @@ function Workspace({ user }: { user: UserProfile }) {
       </header>
 
       <div className="home-workspace">
-        <SidebarCatalog />
+        <SidebarCatalog onNewHome={openNewHome} />
 
         <main className="home-center" aria-label="户型沙盘">
-          <FloorplanCanvas onOpenAddType={() => setAddTypeOpen(true)} />
+          <FloorplanCanvas onNewHome={openNewHome} onOpenAddType={() => setAddTypeOpen(true)} />
         </main>
 
         <aside className="island home-inspector" aria-label="设备与自动化">
@@ -315,6 +311,7 @@ function Workspace({ user }: { user: UserProfile }) {
       </div>
 
       {logsOpen && role !== 'guest' && <SystemLogsDrawer />}
+      {newHome && <NewHome close={() => setNewHome(false)} />}
       {addTypeOpen && <AddDeviceTypeModal onClose={() => setAddTypeOpen(false)} />}
 
       <div role="status" className="home-toast">

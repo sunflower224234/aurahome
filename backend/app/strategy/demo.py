@@ -30,8 +30,8 @@ class Demo:
         self.auth = AuthService(store)
         self.audit = AuditService(store)
         self.devices = DeviceService(store, control)
-        self.floorplans = FloorplanService(store, self.devices)
         self.automation = AutomationService(store, control, telemetry)
+        self.floorplans = FloorplanService(store, self.devices, self.automation)
         self.robots = RobotService(store, telemetry, low_battery)
         self.generation = 0
 
@@ -163,7 +163,7 @@ class Demo:
             rule = repo.get("scene_rule", int(rule_id))
             if rule is None or not rule["enabled"] or rule["revision"] != int(revision):
                 return DemoError(409, "RULE_REVISED", "规则停止或已修订，取消待执行动作。")
-            status, reason = condition_status(rule, rule_readings(rule, readings_for(repo, now)))
+            status, reason = condition_status(rule, rule_readings(rule, readings_for(repo.latest_samples(), now)))
             if status != "matched":
                 return DemoError(409, "CONDITION_CHANGED", reason)
         safety = self.automation.safety_reason(repo, device_id, capability, value)

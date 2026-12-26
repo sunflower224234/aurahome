@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterator
 from itertools import combinations, count
+from uuid import uuid4
 
 from shapely.affinity import rotate
 from shapely.geometry import GeometryCollection, LineString, MultiLineString, Point, Polygon, box
@@ -12,6 +13,7 @@ from shapely.ops import unary_union
 from ..control.errors import DemoError
 from ..data.repository import Repository, Row, Store
 from .audit import record_log
+from .automation import AutomationService
 from .contracts import (
     ACTIVE, DeviceCreate, FloorplanCreate, FloorplanSave, Furniture, FurnitureImport, FurnitureWrite, RoomCreate,
 )
@@ -60,7 +62,7 @@ def furniture_payload(furniture: Row, device_id: str | None) -> Row:
 
 
 def room_payload(room: Row) -> Row:
-    return {"id": room["id"], "name": room["name"], "polygon": room["polygon_json"]}
+    return {"id": room["id"], "name": room["name"], "polygon": room["polygon_json"], "is_public": room["is_public"]}
 
 
 def wall_parts(geometry: BaseGeometry) -> Iterator[LineString]:
@@ -229,9 +231,12 @@ def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) ->
         key = room["id"]
         fields = {"name": room["name"], "polygon_json": room["polygon"]}
         if key < 0:
-            created = repo.add("room", **fields, floor_plan_id=plan_id, is_public=room["name"] == "客厅")
+            created = repo.add("room", **fields, floor_plan_id=plan_id, is_public=room["is_public"] is True)
             mapped[key] = created["id"]
         else:
+            if room["is_public"] is not None and room["is_public"] != existing_rooms[key]["is_public"]:
+                fields["is_public"] = room["is_public"]
+                repo.invalidate_stream()
             repo.update("room", key, **fields)
             mapped[key] = key
     created_items = {}
@@ -253,17 +258,22 @@ def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) ->
 
 
 class FloorplanService:
-    def __init__(self, store: Store, devices: DeviceService):
+    def __init__(self, store: Store, devices: DeviceService, automation: AutomationService):
         self.store = store
         self.devices = devices
+        self.automation = automation
 
     def list(self, role: str) -> list[Row]:
         with self.store.transaction() as repo:
-            return [snapshot(repo, plan, public_only=role == "guest") for plan in repo.list("floor_plan")]
+            plans = [snapshot(repo, plan, public_only=role == "guest") for plan in repo.list("floor_plan")]
+            return [plan for plan in plans if role != "guest" or plan["rooms"]]
 
     def get(self, role: str, plan_id: int) -> Row:
         with self.store.transaction() as repo:
-            return snapshot(repo, require(repo, "floor_plan", plan_id), public_only=role == "guest")
+            plan = snapshot(repo, require(repo, "floor_plan", plan_id), public_only=role == "guest")
+            if role == "guest" and not plan["rooms"]:
+                denied()
+            return plan
 
     def rooms(self, role: str, plan_id: int | None) -> list[Row]:
         with self.store.transaction() as repo:
@@ -324,7 +334,7 @@ class FloorplanService:
             invalid("请求体户型 ID 与路径不一致。", floorPlanId=plan_id)
         with self.store.transaction(write=True) as repo:
             plan = require(repo, "floor_plan", plan_id)
-            data = body.model_dump(exclude={"newDevices", "detachDeviceIds"})
+            data = body.model_dump(exclude={"newDevices", "detachDeviceIds", "smartSetup"})
             current = snapshot(repo, plan)
             self.check_edit(repo, plan, body.plan_revision, data)
             remaining = {item.id for item in body.furniture}
@@ -337,16 +347,28 @@ class FloorplanService:
                     invalid("请保留扫地机器人和充电桩。")
                 self.devices.detach(repo, actor, device_id, item["roomId"])
                 item["deviceId"] = None
+            previous = {item["id"]: item for item in current["furniture"]}
             ids = persist_geometry(repo, plan_id, current, data)
+            for item in data["furniture"]:
+                if item["id"] < 0:
+                    continue
+                old = previous[item["id"]]
+                if old["deviceId"] and old["name"] != item["name"]:
+                    self.devices.rename(repo, old["deviceId"], item["name"])
             for binding in body.newDevices:
                 if binding.furnitureId not in ids:
                     invalid("绑定目标须为本次新增的家具。")
                 furniture_id = ids[binding.furnitureId]
                 item = require(repo, "furniture_instance", furniture_id)
+                if binding.reuse:
+                    self.devices.reattach(repo, actor, binding.deviceId, item)
+                    continue
                 self.devices.create_in_transaction(repo, actor, DeviceCreate(
                     deviceId=binding.deviceId, furnitureId=furniture_id, type_code=item["type_code"], name=item["name"],
                 ))
             saved = self.finish_edit(repo, plan, data)
+            if body.smartSetup:
+                self.automation.configure_home(repo, actor, saved)
             record_log(repo, category="floorplan", action="floorplan_save", target=str(plan_id),
                        detail=f"保存户型「{body.name}」的第 {saved['plan_revision']} 版。",
                        actor=actor.identity, role=actor.role)
@@ -431,16 +453,68 @@ class FloorplanService:
         with self.store.transaction(write=True) as repo:
             plan = require(repo, "floor_plan", body.floorPlanId)
             current = snapshot(repo, plan)
-            items = [{**item.model_dump(), "id": -index, "deviceId": None}
-                     for index, item in enumerate(body.furniture, 1)]
-            data = {**current, "furniture": [*current["furniture"], *items]}
-            self.check_edit(repo, plan, body.plan_revision, data)
-            persist_geometry(repo, plan["id"], current, data)
-            saved = self.finish_edit(repo, plan, data)
-            record_log(repo, category="floorplan", action="furniture_import", target=str(plan["id"]),
-                       detail=f"向户型「{plan['name']}」导入 {len(items)} 件家具。", actor=actor.identity, role=actor.role)
+            check_lock(repo, body.floorPlanId)
+            check_revision(plan, body.plan_revision)
+            current_items = current["furniture"]
+            incoming = [{**item.model_dump(), "id": -i, "deviceId": None}
+                        for i, item in enumerate(body.furniture, 1)]
+            validate_geometry(repo, {**current, "furniture": incoming})
+            batch = list(current_items)
+            added = replaced = skipped = conflicts = 0
+            for item in incoming:
+                matches = [i for i, old in enumerate(batch)
+                           if (old["roomId"], old["type_code"], old["name"]) ==
+                              (item["roomId"], item["type_code"], item["name"])]
+                if any(all(batch[i][k] == item[k] for k in Furniture.model_fields) for i in matches):
+                    skipped += 1
+                    continue
+                if item["type_code"] == "robot" or len(matches) > 1:
+                    invalid("机器人请通过智能布置添加，同名物品请先区分名称。")
+                if matches:
+                    index = matches[0]
+                    if batch[index]["id"] < 0:
+                        invalid("导入文件中同一房间存在同名同类型物品。")
+                    conflicts += 1
+                    if body.mode == "append":
+                        continue
+                    batch[index] = {**item, "id": batch[index]["id"], "deviceId": batch[index]["deviceId"]}
+                    replaced += 1
+                else:
+                    batch.append(item)
+                    added += 1
+            if body.mode == "preview":
+                return {"added": added, "skipped": skipped, "conflicts": conflicts, "replaced": 0}
+            if len(batch) > 200:
+                invalid("导入后物品数量超过 200 件。")
+            changed = [item for i, item in enumerate(batch) if i >= len(current_items) or current_items[i] != item]
+            shapes = [(item, footprint(item)) for item in batch]
+            for item in changed:
+                shape = footprint(item)
+                room = next(r for r in current["rooms"] if r["id"] == item["roomId"])
+                if not room_polygon(room).buffer(1e-8).covers(shape):
+                    invalid(f"「{item['name']}」超出房间边界。")
+                if current["dock"] and shape.intersects(Point(xy(current["dock"])).buffer(40)):
+                    invalid(f"「{item['name']}」占用充电桩。")
+                for other, other_shape in shapes:
+                    if other is not item and shape.intersection(other_shape).area > 1e-8:
+                        invalid(f"「{item['name']}」与「{other['name']}」位置重叠，未导入。")
+            saved = current
+            if changed:
+                data = {**current, "furniture": batch}
+                ids = persist_geometry(repo, plan["id"], current, data)
+                for item_id in ids.values():
+                    item = require(repo, "furniture_instance", item_id)
+                    if self.devices.specs(repo, item["type_code"]):
+                        self.devices.create_in_transaction(repo, actor, DeviceCreate(
+                            deviceId=f"dev-{uuid4().hex}", furnitureId=item_id,
+                            type_code=item["type_code"], name=item["name"],
+                        ))
+                saved = self.finish_edit(repo, plan, data)
+                record_log(repo, category="floorplan", action="furniture_import", target=str(plan["id"]),
+                           detail=f"新增 {added} 件，更新 {replaced} 件。", actor=actor.identity, role=actor.role)
             return {"floorPlanId": plan["id"], "plan_revision": saved["plan_revision"],
-                    "furniture": saved["furniture"]}
+                    "furniture": saved["furniture"], "added": added, "replaced": replaced,
+                    "skipped": skipped + conflicts - replaced, "conflicts": conflicts}
 
     def export_furniture(self, actor: Actor, plan_id: int) -> Row:
         if actor.role != "admin":

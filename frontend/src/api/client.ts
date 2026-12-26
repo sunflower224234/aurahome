@@ -9,6 +9,7 @@ import type {
   PlacedFurniture,
   RobotPlanResponse,
   RobotTrack,
+  RuleDraft,
   RuleItem,
   SceneRun,
   Season,
@@ -94,11 +95,14 @@ export const api = {
   getFloorplans: () => request<FloorPlanSnapshot[]>('/api/floorplans'),
   saveFloorplan: (
     plan: FloorPlanSnapshot,
-    newDevices: Array<{ furnitureId: number; deviceId: string }>,
+    newDevices: Array<{ furnitureId: number; deviceId: string; reuse: boolean }>,
     detachDeviceIds: string[],
   ) => request<FloorPlanSnapshot>(`/api/floorplans/${plan.id}`, {
     method: 'PUT',
-    body: JSON.stringify({ ...plan, newDevices, detachDeviceIds }),
+    body: JSON.stringify({
+      ...plan, newDevices, detachDeviceIds,
+      furniture: plan.furniture.map((f) => f.id < 0 && f.deviceId ? { ...f, deviceId: null } : f),
+    }),
   }),
   createFloorplan: (body: Omit<FloorPlanSnapshot, 'id' | 'plan_revision'>) =>
     request<FloorPlanSnapshot>('/api/floorplans', {
@@ -117,11 +121,12 @@ export const api = {
       `/api/furniture/export?floorPlanId=${floorPlanId}`,
     ),
   importFurniture: (body: {
+    mode: 'preview' | 'append' | 'replace'
     floorPlanId: number
     plan_revision: number
     furniture: Array<Omit<PlacedFurniture, 'id' | 'deviceId'>>
   }) =>
-    request<Pick<FloorPlanSnapshot, 'plan_revision' | 'furniture'>>('/api/furniture/import', {
+    request<{ added: number; skipped: number; conflicts: number; replaced: number }>('/api/furniture/import', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -150,18 +155,14 @@ export const api = {
   getEnvLatest: () =>
     request<{ season: Season; outdoor_temp: number; envSamples: EnvSample[] }>('/api/env/latest'),
   getEnvRules: () => request<RuleItem[]>('/api/env/rules'),
-  updateEnvRule: (rule: RuleItem) =>
-    request<RuleItem>(`/api/env/rules/${rule.id}`, {
-      method: 'PUT',
-      body: JSON.stringify(rule),
-    }),
+  saveRule: (rule: RuleDraft) => {
+    const url = rule.trigger_type === 'manual' ? '/api/scenes' : '/api/env/rules'
+    return request<RuleItem>(rule.id ? `${url}/${rule.id}` : url, {
+      method: rule.id ? 'PUT' : 'POST', body: JSON.stringify(rule),
+    })
+  },
   getEnvLogs: (limit = 20) => request<EnvLogItem[]>(`/api/env/logs?limit=${limit}`),
 
-  resetDemo: (preset: 'full' | 'blank') =>
-    request<{ preset: string }>('/api/demo/reset', {
-      method: 'POST',
-      body: JSON.stringify({ preset }),
-    }),
   updateEnvContext: (body: {
     season?: Season
     outdoor_temp?: number

@@ -23,10 +23,10 @@ def work_items(action: Row) -> list[str]:
     return ["mode", "target_temp", "power"] if "calculator" in action else [action["capability"]]
 
 
-def readings_for(repo: Repository, now: datetime) -> dict[int, Row]:
+def readings_for(samples: list[Row], now: datetime) -> dict[int, Row]:
     readings: dict[int, Row] = defaultdict(dict)
     earliest = timestamp(now - timedelta(seconds=SAMPLE_MAX_AGE))
-    for sample in repo.latest_samples():
+    for sample in samples:
         if sample["quality"] == "valid" and sample["sampled_at"] >= earliest:
             readings[sample["room_id"]][sample["metric"]] = sample["value"]
     return readings
@@ -101,36 +101,112 @@ class AutomationService:
     def write_rule(self, actor: Actor, trigger: str, body: EnvRule | SceneRule, rule_id: int | None = None) -> Row:
         if actor.role != "admin":
             denied()
-        data = body.model_dump(exclude={"id", "revision", "trigger_type"})
         with self.store.transaction(write=True) as repo:
-            prior = self.get_rule(repo, trigger, rule_id) if rule_id is not None else None
-            if (body.id is not None and body.id != rule_id) or (body.trigger_type is not None and body.trigger_type != trigger):
-                raise DemoError(422, "RULE_ID_MISMATCH", "请求体规则编号或触发类型与路径不一致。")
-            if prior is not None and body.revision is not None and body.revision != prior["revision"]:
-                raise DemoError(409, "RULE_REVISION_MISMATCH", "规则已更新，请重新加载。")
-            source = data.pop("source")
-            room_id = data.pop("roomId")
-            if body.scope == "room" and room_id is None:
-                room_id = device_room(repo, require(repo, "device_instance", body.actions_config[0].deviceId))["id"]
-            if room_id is not None:
-                require(repo, "room", room_id)
-            for check in body.condition_config:
-                boolean = check.metric == "occupancy"
-                if boolean != (type(check.value) is bool) or (boolean and check.op not in ("eq", "ne")):
-                    raise DemoError(422, "INVALID_CONDITION", "条件值必须符合传感器类型。")
-            for action in data["actions_config"]:
-                device = require(repo, "device_instance", action["deviceId"])
-                if source == "safety" and (action["delay_ms"] or "calculator" in action):
-                    raise DemoError(422, "INVALID_ACTION", "安全保护动作须使用即时设值。")
-                if "calculator" not in action:
-                    validate_command(repo, device, action["capability"], action["value"])
-                else:
-                    self.validate_comfort(repo, device, action)
-            fields = {**data, "room_id": room_id, "source": source, "trigger_type": trigger,
-                      "revision": prior["revision"] + 1 if prior else 1}
-            rule = repo.update("scene_rule", rule_id, **fields) if prior else repo.add("scene_rule", **fields)
-            self.log_rule(repo, actor, rule, "write", "更新" if prior else "新建")
-            return rule_payload(rule)
+            return self.store_rule(repo, actor, trigger, body, rule_id)
+
+    def store_rule(self, repo: Repository, actor: Actor, trigger: str, body: EnvRule | SceneRule,
+                   rule_id: int | None) -> Row:
+        data = body.model_dump(exclude={"id", "revision", "trigger_type"})
+        prior = self.get_rule(repo, trigger, rule_id) if rule_id is not None else None
+        if (body.id is not None and body.id != rule_id) or (body.trigger_type is not None and body.trigger_type != trigger):
+            raise DemoError(422, "RULE_ID_MISMATCH", "请求体规则编号或触发类型与路径不一致。")
+        if prior is not None and body.revision is not None and body.revision != prior["revision"]:
+            raise DemoError(409, "RULE_REVISION_MISMATCH", "规则已更新，请重新加载。")
+        source = data.pop("source")
+        room_id = data.pop("roomId")
+        if body.scope == "room" and room_id is None:
+            room_id = device_room(repo, require(repo, "device_instance", body.actions_config[0].deviceId))["id"]
+        floor_id = require(repo, "room", room_id)["floor_plan_id"] if room_id is not None else None
+        for check in body.condition_config:
+            boolean = check.metric == "occupancy"
+            if boolean != (type(check.value) is bool) or (boolean and check.op not in ("eq", "ne")):
+                raise DemoError(422, "INVALID_CONDITION", "条件值必须符合传感器类型。")
+        for action in data["actions_config"]:
+            device = require(repo, "device_instance", action["deviceId"])
+            target_floor = device_room(repo, device)["floor_plan_id"]
+            if floor_id is not None and floor_id != target_floor:
+                raise DemoError(422, "CROSS_PLAN_RULE", "一个场景或规则只能控制同一户型的设备。")
+            floor_id = target_floor
+            if source == "safety" and (action["delay_ms"] or "calculator" in action):
+                raise DemoError(422, "INVALID_ACTION", "安全保护动作须使用即时设值。")
+            if "calculator" not in action:
+                validate_command(repo, device, action["capability"], action["value"])
+            else:
+                self.validate_comfort(repo, device, action)
+        fields = {**data, "room_id": room_id, "source": source, "trigger_type": trigger,
+                  "revision": prior["revision"] + 1 if prior else 1}
+        rule = repo.update("scene_rule", rule_id, **fields) if prior else repo.add("scene_rule", **fields)
+        self.log_rule(repo, actor, rule, "write", "更新" if prior else "新建")
+        return rule_payload(rule)
+
+    def configure_home(self, repo: Repository, actor: Actor, plan: Row) -> None:
+        """Install simulator readings and validated presets in the same transaction as the layout."""
+        rooms = [room["id"] for room in plan["rooms"]]
+        if not rooms:
+            raise DemoError(422, "EMPTY_HOME", "请先创建房间。")
+        context = repo.get("demo_context", 1)
+        sensors = context["sensors"].copy()
+        installed = {(s["room_id"], s["metric"]) for s in sensors.values()}
+        added = []
+        for room in rooms:
+            for metric, value, unit in (("temperature", 31.5, "°C"), ("humidity", 74, "%RH"),
+                                        ("illuminance", 100, "lx"), ("occupancy", True, None)):
+                if (room, metric) in installed:
+                    continue
+                sensor_id = f"sensor-{metric}-room-{room}"
+                sensors[sensor_id] = {"room_id": room, "metric": metric, "value": value, "unit": unit, "offline": False}
+                added.append(sensor_id)
+        repo.update("demo_context", 1, sensors=sensors)
+        self.telemetry.sample(repo, sensors, added)
+        existing = [r for r in repo.list("scene_rule") if r["room_id"] in rooms]
+        devices = [(d["device_id"], d["type_code"], device_room(repo, d)["id"]) for d in repo.list("device_instance")]
+        devices = [d for d in devices if d[2] in rooms]
+
+        def action(key: str, cap: str, value: object, delay: int = 0) -> Row:
+            return {"deviceId": key, "capability": cap, "value": value, "delay_ms": delay}
+
+        def install(name: str, priority: int, actions: list, room: int, conditions: list) -> None:
+            trigger = "environment" if conditions else "manual"
+            prior = next((r for r in existing if r["trigger_type"] == trigger and r["name"] == name
+                          and (trigger == "manual" or r["room_id"] == room)), None)
+            if prior and prior["source"] == "safety":
+                return
+            if not actions:
+                if prior and prior["enabled"]:
+                    repo.update("scene_rule", prior["id"], enabled=False, revision=prior["revision"] + 1)
+                    self.log_rule(repo, actor, prior, "write", "停用无目标的")
+                return
+            model = EnvRule if conditions else SceneRule
+            body = model(name=name, roomId=room, priority=prior["priority"] if prior else priority,
+                         enabled=prior["enabled"] if prior else True,
+                         condition_config=prior["condition_config"] if prior else conditions, actions_config=actions)
+            if prior and prior["actions_config"] == body.model_dump()["actions_config"] and prior["room_id"] == room:
+                return
+            self.store_rule(repo, actor, trigger, body, prior["id"] if prior else None)
+
+        lights = [key for key, code, _ in devices if code == "lamp"]
+        acs = [key for key, code, _ in devices if code == "ac"]
+        close = [action(key, "open_percent", 0) for key, code, _ in devices if code == "curtain"]
+        lights_off = [action(key, "power", False) for key in lights]
+        install("回家模式", 30, [
+            *[{"deviceId": key, "calculator": "comfort_temperature"} for key in acs],
+            *[action(key, "power", True, 3000) for key in lights],
+            *[action(key, "open_percent", 100) for key, code, _ in devices if code == "curtain"],
+        ], rooms[0], [])
+        install("离家模式", 40, lights_off + [action(key, "power", False) for key in acs] + close, rooms[0], [])
+        install("睡眠模式", 20, lights_off + close + [action(key, "mode", "auto") for key in acs], rooms[0], [])
+        for room in rooms:
+            lamps = [key for key, code, rid in devices if rid == room and code == "lamp"]
+            air = [key for key, code, rid in devices if rid == room and code == "ac"]
+            install("有人且低光补光", 10, [action(key, "power", True) for key in lamps], room, [
+                {"metric": "occupancy", "op": "eq", "value": True},
+                {"metric": "illuminance", "op": "lt", "value": 80},
+            ])
+            install("高湿除湿", 20, [a for key in air for a in (
+                action(key, "mode", "dry"), action(key, "power", True),
+            )], room, [{"metric": "humidity", "op": "gt", "value": 75}])
+            install("无人关闭照明与空调", 30, [action(key, "power", False) for key in lamps + air], room,
+                    [{"metric": "occupancy", "op": "eq", "value": False}])
 
     @staticmethod
     def log_rule(repo: Repository, actor: Actor, rule: Row, operation: str, verb: str) -> None:
@@ -167,7 +243,7 @@ class AutomationService:
                 raise DemoError(409, "SCENE_DISABLED", "该场景已停用。")
             now = datetime.now(UTC)
             context = repo.get("demo_context", 1)
-            readings = rule_readings(rule, readings_for(repo, now))
+            readings = rule_readings(rule, readings_for(repo.latest_samples(), now))
             decision, reason = condition_status(rule, readings)
             progress = [{
                 "index": index, "deviceId": action["deviceId"], "status": "pending" if decision == "matched" else "skipped",
@@ -224,7 +300,7 @@ class AutomationService:
 
     @classmethod
     def safety_reason(cls, repo: Repository, device_id: str, capability: str, value: object) -> str | None:
-        claims = cls.safety_claims(repo, readings_for(repo, datetime.now(UTC)))
+        claims = cls.safety_claims(repo, readings_for(repo.latest_samples(), datetime.now(UTC)))
         claim = claims.get((device_id, capability))
         if claim is not None and claim[1] != value:
             return f"安全规则 #{claim[0]} 优先。"
@@ -265,7 +341,7 @@ class AutomationService:
                 return
             now = datetime.now(UTC)
             context = repo.get("demo_context", 1)
-            readings = readings_for(repo, now)
+            readings = readings_for(repo.latest_samples(), now)
             safety = self.safety_claims(repo, readings)
             scenes = self.scene_claims(repo)
             for run in runs:
@@ -336,9 +412,9 @@ class AutomationService:
         return {**progress, "status": "accepted" if commands else "skipped", "commands": commands,
                 "reason": " ".join([reason, *blocked.values()]), "inputs": inputs, "skippedCapabilities": list(blocked)}
 
-    def evaluate_environment(self, repo: Repository) -> None:
+    def evaluate_environment(self, repo: Repository, samples: list[Row]) -> None:
         now = datetime.now(UTC)
-        readings = readings_for(repo, now)
+        readings = readings_for(samples, now)
         context = repo.get("demo_context", 1)
         rules = sorted(repo.list("scene_rule", trigger_type="environment", enabled=True), key=rule_rank)
         scenes = self.scene_claims(repo)
@@ -406,8 +482,8 @@ class AutomationService:
     def sample_and_evaluate(self) -> None:
         with self.store.transaction(write=True) as repo:
             sensors = repo.get("demo_context", 1)["sensors"]
-            self.telemetry.sample(repo, sensors, sensors)
-            self.evaluate_environment(repo)
+            samples = self.telemetry.sample(repo, sensors, sensors)
+            self.evaluate_environment(repo, samples)
 
     def change_context(self, actor: Actor, body: EnvContext) -> Row:
         if actor.role != "admin":
@@ -427,7 +503,7 @@ class AutomationService:
                 changes["sensors"] = sensors
                 self.telemetry.sample(repo, sensors, [sensor_id])
             context = repo.update("demo_context", 1, **changes)
-            self.evaluate_environment(repo)
+            self.evaluate_environment(repo, repo.latest_samples())
             target = body.sensor.sensorId if body.sensor is not None else "demo_context"
             detail = "更新传感器与环境设定。" if body.sensor is not None else "更新季节或室外温度设定。"
             record_log(repo, category="automation", action="env_context_update", target=target, detail=detail,

@@ -1,3 +1,4 @@
+import { NewRule } from './RuleComposer'
 import { useState } from 'react'
 import {
   Battery,
@@ -50,7 +51,7 @@ export function ScenesPanel() {
   const sceneRuns = useSmartHomeStore((s) => s.sceneRuns)
   const envSeason = useSmartHomeStore((s) => s.envSeason)
   const envOutdoorTemp = useSmartHomeStore((s) => s.envOutdoorTemp)
-  const { triggerScene, updateEnvContext } = useSmartHomeStore.getState()
+  const { triggerScene, updateEnvContext, saveRule } = useSmartHomeStore.getState()
 
   if (role === 'guest') {
     return <div className="p-4 text-[13px] font-semibold text-(--text-secondary)">访客受限</div>
@@ -91,6 +92,8 @@ export function ScenesPanel() {
 
       <div className="space-y-2">
         <div className="p3-section-title">场景</div>
+        {role === 'admin' && <NewRule />}
+        {!scenes.length && <div className="glass-well p-3 text-xs">暂无场景。请管理员在「布置房间」中选择「智能布置」，配置联动后保存。</div>}
         <div className="space-y-2">
           {scenes.map((sc) => (
             <div key={sc.id} className="glass-card flex items-center justify-between gap-2 p-3">
@@ -98,6 +101,8 @@ export function ScenesPanel() {
                 <div className="text-[13px] font-bold text-(--text-primary)">{sc.name}</div>
                 <div className="text-[11px] tabular-nums text-(--text-secondary)">{sc.actions_config.length} 动作</div>
               </div>
+              {role === 'admin' && <button type="button" className="glass-btn-secondary ml-auto shrink-0"
+                onClick={() => void saveRule({ ...sc, enabled: !sc.enabled })}>{sc.enabled ? '停用' : '启用'}</button>}
               <button
                 type="button"
                 disabled={!sc.enabled}
@@ -121,6 +126,8 @@ export function ScenesPanel() {
           <div className="space-y-2">
             {sceneRuns.slice(0, 4).map((run) => {
               const sc = scenes.find((s) => s.id === run.sceneId)
+              const held = [...new Set(run.actions.filter((a) => a.status === 'skipped' && a.reason.includes('手动接管')
+                && devices[a.deviceId]?.manual_override_until).map((a) => a.deviceId))]
               return (
                 <div key={run.runId} className="glass-well space-y-2 p-3 text-[12px]">
                   <div className="flex items-center justify-between gap-2">
@@ -129,6 +136,14 @@ export function ScenesPanel() {
                       {RUN_STATUS_LABELS[run.status] ?? run.status}
                     </span>
                   </div>
+                  {run === sceneRuns[0] && held.length > 0 && run.status !== 'running' && sc?.enabled && (
+                    <button className="glass-btn-secondary w-full" type="button" onClick={() => {
+                      const names = held.map((id) => devices[id].name).join('、')
+                      if (window.confirm(`解除「${names}」的手动接管，并重新执行整个「${sc.name}」？`)) {
+                        void triggerScene(sc.id, held)
+                      }
+                    }}>恢复自动并重新执行</button>
+                  )}
                   {run.actions.map((act) => (
                     <div key={act.index} className="automation-log-entry">
                       <div className="font-semibold text-(--text-primary)">
@@ -153,24 +168,29 @@ export function EnvPanel() {
   const envSamples = useSmartHomeStore((s) => s.envSamples)
   const envRules = useSmartHomeStore((s) => s.envRules)
   const envLogs = useSmartHomeStore((s) => s.envLogs)
-  const { updateEnvContext, updateEnvRuleThreshold } = useSmartHomeStore.getState()
-  const [luxDraft, setLuxDraft] = useState('')
-  const [luxId, setLuxId] = useState<number>()
+  const { updateEnvContext, saveRule } = useSmartHomeStore.getState()
+  const rooms = useSmartHomeStore((s) => s.floorplan?.rooms)
+  const [roomId, setRoomId] = useState<number>()
+  const [draft, setDraft] = useState<Record<number, string>>({})
 
-  if (role === 'guest') {
-    return <div className="p-4 text-[13px] font-semibold text-(--text-secondary)">访客受限</div>
-  }
+  if (role === 'guest') return <div>访客受限</div>
 
-  const sampleList = Object.values(envSamples)
-  const luxRules = envRules.filter((r) => r.condition_config.some((c) => c.metric === 'illuminance'))
-  const luxRule = luxRules.find((r) => r.id === luxId) ?? luxRules[0]
-  const luxCondition = luxRule?.condition_config.find((c) => c.metric === 'illuminance')
+  const all = Object.values(envSamples)
+  const sensed = rooms?.filter((room) => all.some((s) => s.roomId === room.id)) ?? []
+  const active = sensed.find((r) => r.id === roomId) ?? sensed[0]
+  const sampleList = all.filter((s) => s.roomId === active?.id)
+  const rules = envRules.filter((r) => r.roomId === active?.id || r.roomId === null)
   const operators = { lt: '<', lte: '≤', gt: '>', gte: '≥', eq: '=', ne: '≠' }
 
   return (
     <div className="automation-panel">
       <div className="space-y-2">
         <div className="p3-section-title">环境传感</div>
+        {!active && <div className="glass-well p-3 text-xs">暂无传感器。请在「布置房间 → 智能布置」中配置全屋感知与联动并保存。</div>}
+        {active && <select className="glass-field w-full px-2 py-1 text-xs" aria-label="传感房间"
+          value={active.id} onChange={(e) => setRoomId(Number(e.target.value))}>
+          {sensed.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+        </select>}
         <div className="grid grid-cols-1 gap-2">
           {sampleList.map((s) => {
             const stale = s.quality === 'stale'
@@ -244,54 +264,47 @@ export function EnvPanel() {
         </div>
       </div>
 
-      {luxCondition && (
-        <div className="glass-well space-y-2 p-3">
-          <div className="flex items-center justify-between gap-2 text-[12px]">
-            {luxRules.length > 1 ? (
-              <select aria-label="光照规则" className="glass-field max-w-36" value={luxRule.id}
-                onChange={(event) => { setLuxId(Number(event.target.value)); setLuxDraft('') }}>
-                {luxRules.map((rule) => <option key={rule.id} value={rule.id}>{rule.name}</option>)}
-              </select>
-            ) : <span className="p3-section-title">{luxRule.name}</span>}
-            <span className="text-[11px] tabular-nums text-(--accent-primary)">
-              {operators[luxCondition.op]} {String(luxCondition.value)} lx
-            </span>
+      {role === 'admin' && active && <NewRule key={active.id} room={active} />}
+      {rules.map((rule) => {
+        const condition = rule.condition_config.find((c) => c.metric !== 'occupancy')
+        const lux = condition?.metric === 'illuminance'
+        const temp = condition?.metric === 'temperature'
+        const value = draft[rule.id] ?? ''
+        return (
+          <div key={rule.id} className="glass-well space-y-2 p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold">{rule.name}</span>
+              {condition && <span className="text-(--accent-primary)">
+                {operators[condition.op]} {String(condition.value)} {lux ? 'lx' : temp ? '°C' : '%'}
+              </span>}
+            </div>
+            <div className="flex items-center justify-between gap-1">
+              <span>{rule.condition_config.filter((c) => c.metric === 'occupancy').map((c) =>
+                (c.op === 'eq') === c.value ? '有人 · ' : '无人 · ')}{rule.actions_config.length} 动作 · 优先级 {rule.priority}</span>
+              {role === 'admin' && rule.source !== 'safety' && <button type="button" className="glass-btn-secondary"
+                onClick={() => void saveRule({ ...rule, enabled: !rule.enabled })}>{rule.enabled ? '停用' : '启用'}</button>}
+            </div>
+            {condition && role === 'admin' && rule.source !== 'safety' && (
+              <form className="flex gap-2" onSubmit={(e) => {
+                e.preventDefault()
+                void saveRule({ ...rule, condition_config: rule.condition_config.map((c) =>
+                  c === condition ? { ...c, value: Number(value) } : c) })
+              }}>
+                <input aria-label={lux ? '光照阈值' : temp ? '温度阈值' : '湿度阈值'} type="number" min={temp ? 12 : 0} max={lux ? 300 : temp ? 38 : 100} step="any" required
+                  className="glass-field w-20 px-2 py-1" placeholder={String(condition.value)} value={value}
+                  onChange={(e) => setDraft({ ...draft, [rule.id]: e.target.value })} />
+                <button type="submit" className="glass-btn-primary" disabled={!value}>{lux ? '应用' : temp ? '应用温度' : '应用湿度'}</button>
+              </form>
+            )}
           </div>
-          {role === 'admin' && <div className="flex flex-wrap gap-2">
-            <input aria-label="光照阈值"
-              type="number"
-              placeholder={String(luxCondition.value)}
-              min={0}
-              value={luxDraft}
-              onChange={(e) => setLuxDraft(e.target.value)}
-              className="glass-field w-20 px-2 py-1 text-[12px] tabular-nums"
-            />
-            <button
-              type="button"
-              disabled={!luxDraft || Number(luxDraft) < 0}
-              onClick={() => {
-                void updateEnvRuleThreshold(luxRule, 'illuminance', Number(luxDraft))
-              }}
-              className="glass-btn-primary"
-            >
-              应用
-            </button>
-            <button
-              type="button"
-              onClick={() => { setLuxDraft(''); void updateEnvRuleThreshold(luxRule, 'illuminance', 120) }}
-              className="glass-btn-secondary"
-            >
-              120 lx
-            </button>
-          </div>}
-        </div>
-      )}
+        )
+      })}
 
       {envLogs.length > 0 && (
         <div className="space-y-2">
           <div className="p3-section-title">调节日志</div>
           <div className="space-y-2">
-            {envLogs.slice(0, 6).map((log) => (
+            {envLogs.filter((log) => log.roomId === active?.id || log.roomId === null).slice(0, 6).map((log) => (
               <div key={log.id} className="glass-well space-y-1 px-3 py-2 text-[11px] leading-relaxed">
                 <div className="flex items-start justify-between gap-2 font-semibold text-(--text-primary)">
                   <span>

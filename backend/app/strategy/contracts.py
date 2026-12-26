@@ -44,6 +44,7 @@ class Opening(Input):
 
 class Room(Input):
     id: int
+    is_public: bool | None = None
     name: Name
     polygon: Annotated[list[Point], Field(min_length=3)]
 
@@ -90,11 +91,13 @@ class FloorplanCreate(Input):
 
 
 class NewDeviceBinding(Input):
+    reuse: bool = False
     furnitureId: Annotated[int, Field(lt=0)]
     deviceId: DeviceId
 
 
 class FloorplanSave(FloorplanCreate):
+    smartSetup: bool = False
     newDevices: Annotated[list[NewDeviceBinding], Field(max_length=200)] = Field(default_factory=list)
     detachDeviceIds: Annotated[list[DeviceId], Field(max_length=200)] = Field(default_factory=list)
     id: Positive
@@ -113,6 +116,7 @@ class FurnitureWrite(Furniture):
 
 
 class FurnitureImport(Input):
+    mode: Literal["preview", "append", "replace"] = "append"
     floorPlanId: Positive
     plan_revision: Positive
     furniture: Annotated[list[Furniture], Field(max_length=200)]

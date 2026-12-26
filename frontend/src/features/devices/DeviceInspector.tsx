@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Clock, ShieldAlert, Sliders, Unlock } from 'lucide-react'
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { RangeSlider } from './RangeSlider'
@@ -101,6 +101,15 @@ function CapabilityRange({ label, spec, value, min, max, step, disabled, onCommi
   )
 }
 
+function OverrideRemaining({ until }: { until: string }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 10000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return <span>手动接管 · {Math.max(1, Math.ceil((Date.parse(until) - now) / 60000))} 分钟</span>
+}
+
 export function DeviceInspector() {
   const floorplan = useSmartHomeStore((s) => s.floorplan)
   const role = useSmartHomeStore((s) => s.role)
@@ -121,10 +130,12 @@ export function DeviceInspector() {
   const gradientId = useId()
   const now = useNow(devices)
   const canControl = role !== 'guest' || deviceType?.category === 'lighting'
+  const [metric, setMetric] = useState('')
+  const metrics = [...new Set(stateLogs.filter((l) => typeof l.value === 'number').map((l) => l.capability))]
   const chartData = useMemo(() => {
     const numericLogs = stateLogs.filter((l) => typeof l.value === 'number')
     if (numericLogs.length === 0) return []
-    const primaryCap = numericLogs[numericLogs.length - 1].capability
+    const primaryCap = numericLogs.some((l) => l.capability === metric) ? metric : numericLogs[numericLogs.length - 1].capability
     return numericLogs
       .filter((l) => l.capability === primaryCap)
       .slice(-16)
@@ -133,7 +144,7 @@ export function DeviceInspector() {
         value: Number(l.value),
         cap: CAP_LABELS[l.capability] ?? l.capability,
       }))
-  }, [stateLogs])
+  }, [stateLogs, metric])
 
   if (!device && !furniture) {
     return (
@@ -141,7 +152,14 @@ export function DeviceInspector() {
         <div className="glass-medallion grid size-11 place-items-center">
           <Sliders className="h-4 w-4 text-(--accent-primary)" />
         </div>
-        <span>未选择设备</span>
+        {mode === 'edit' ? <>
+          <strong className="text-(--accent-primary)">{plan?.smartSetup ? '全屋感知与联动待保存' : '开始布置新家'}</strong>
+          <div className="space-y-2 text-left text-xs leading-relaxed">
+            <p>1 · 在 2D 蓝图中画隔墙，点击确定门的位置。</p>
+            <p>2 · 在下方选择目标房间，拖入家具或使用智能布置。</p>
+            <p>3 · 选中物品调整位置，保存后即可控制设备。</p>
+          </div>
+        </> : <span>选择设备或家具查看详情</span>}
       </div>
     )
   }
@@ -246,7 +264,16 @@ export function DeviceInspector() {
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="truncate text-[17px] font-bold tracking-tight text-(--text-primary)">
-            {device?.name ?? furniture?.name}
+            {mode === 'edit' && furniture ? (
+              <input key={furniture.name} className="glass-field w-full px-2 py-1 text-sm" aria-label="物品名称"
+                maxLength={100} defaultValue={furniture.name} onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur()
+                }} onBlur={(e) => {
+                  const name = e.currentTarget.value.trim()
+                  if (name) useSmartHomeStore.getState().renameItem(furniture.id, name)
+                  else e.currentTarget.value = furniture.name
+                }} />
+            ) : device?.name ?? furniture?.name}
           </h3>
           {device && (
             <span className="glass-status" data-online={device.online_status === 'online'}>
@@ -269,11 +296,19 @@ export function DeviceInspector() {
         </div>
       </div>
 
+      {device && !device.furnitureId && !plan?.furniture.some((f) => f.deviceId === device.deviceId) && role === 'admin' && (
+        <button type="button" className="glass-btn-secondary" onClick={() => {
+          const store = useSmartHomeStore.getState()
+          if (mode !== 'edit') store.setMode('edit')
+          if (useSmartHomeStore.getState().mode === 'edit') store.restoreDevice(device)
+        }}>放回原房间</button>
+      )}
+
       {device && isOverride && (
         <div className="override-banner">
           <div className="flex items-center gap-1.5 font-semibold">
             <ShieldAlert className="h-4 w-4 shrink-0 text-(--warning)" />
-            <span>手动接管</span>
+            <OverrideRemaining until={device.manual_override_until!} />
           </div>
           <button
             type="button"
@@ -334,9 +369,32 @@ export function DeviceInspector() {
         </details>
       )}
 
+      {furniture && deviceType?.category === 'furniture' && (
+        <div className="glass-well space-y-2 p-3 text-xs">
+          <div className="p3-section-title">家具尺寸</div>
+          <div className="grid grid-cols-2 gap-3">
+            {(['w_cm', 'h_cm'] as const).map((key) => {
+              const label = key === 'w_cm' ? '家具宽度' : '家具进深'
+              return <div key={key} className="glass-card p-2">
+                <span className="text-(--text-secondary)">{label} (cm)</span>
+                {mode === 'edit' ? <NumberField label={label} value={furniture[key]} min={1}
+                  onCommit={(value) => updateDraftFurniture(furniture.id, { [key]: value })} />
+                  : <div className="font-bold">{furniture[key]}</div>}
+              </div>
+            })}
+          </div>
+          <p>{furniture.blocks_robot ? '清扫时机器人会绕开此家具。' : '此物品不占用清扫路径。'}</p>
+        </div>
+      )}
+
       {device && chartData.length > 0 && (
         <section className="glass-card mt-auto space-y-2 p-3" aria-label="趋势">
-          <h4 className="p3-section-title">{chartData[0].cap}</h4>
+          {metrics.length > 1 ? (
+            <select className="glass-field w-full px-2 py-1 text-xs" aria-label="历史指标"
+              value={metrics.includes(metric) ? metric : metrics.at(-1)} onChange={(e) => setMetric(e.target.value)}>
+              {metrics.map((m) => <option key={m} value={m}>{CAP_LABELS[m] ?? m}</option>)}
+            </select>
+          ) : <h4 className="p3-section-title">{chartData[0].cap}</h4>}
           <div className="h-28 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={chartData} margin={{ top: 6, right: 4, left: 4, bottom: 3 }}>

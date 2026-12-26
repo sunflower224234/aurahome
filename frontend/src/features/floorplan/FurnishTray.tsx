@@ -5,6 +5,7 @@ import type { Room } from '../../types/smarthome'
 import { triggerP3RSparks } from '../../utils/p3rMotion'
 import { playP3RBladeTick } from '../../utils/sound'
 
+import { HomeSetup } from './HomeSetup'
 import { FURNITURE_MIME } from './furnitureGeometry'
 
 const furnitureIcons = { sofa: Sofa, bed: BedDouble, table: Table2, lamp: Lamp, ac: AirVent, curtain: Blinds, humidifier: Droplets }
@@ -20,6 +21,7 @@ export function FurnishTray({ rooms, disabled, onOpenAddType }: Props) {
   const types = useSmartHomeStore((s) => s.types)
   const filterRoomId = useSmartHomeStore((s) => s.filterRoomId)
   const { addItemToRoom } = useSmartHomeStore.getState()
+  const [panel, setPanel] = useState<'room' | 'smart' | null>(null)
   const [roomId, setRoomId] = useState(filterRoomId)
   const room = rooms.find((item) => item.id === roomId) ?? rooms[0]
 
@@ -42,10 +44,15 @@ export function FurnishTray({ rooms, disabled, onOpenAddType }: Props) {
             </button>
           ))}
         </div>
-        <button type="button" className="glass-btn-secondary furnish-add-type" onClick={onOpenAddType} disabled={disabled}>
-          <Plus size={14} aria-hidden="true" /> 新增类型
-        </button>
+        <div className="flex gap-2">
+          <button type="button" className="glass-btn-secondary furnish-add-type" disabled={!room || disabled} onClick={() => setPanel('room')}>房间设置</button>
+          <button type="button" className="glass-btn-primary furnish-add-type" disabled={!room || disabled} onClick={() => setPanel('smart')}>智能布置</button>
+          <button type="button" className="glass-btn-secondary furnish-add-type" onClick={onOpenAddType} disabled={disabled}>
+            <Plus size={14} aria-hidden="true" /> 新增类型
+          </button>
+        </div>
       </div>
+      {panel && room && <HomeSetup room={room} panel={panel} close={() => setPanel(null)} />}
       <ul className="furnish-strip" aria-label="家具列表">
         {types.filter((type) => type.type_code !== 'robot').map((type, idx) => {
           const Icon = furnitureIcons[type.type_code as keyof typeof furnitureIcons]

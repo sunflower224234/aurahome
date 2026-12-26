@@ -8,43 +8,50 @@ import { playP3RBladeTick } from '../../utils/sound'
 
 const DEVICE_ICONS = { lamp: Lamp, ac: AirVent, curtain: Blinds, robot: Bot }
 
-export function SidebarCatalog() {
+export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
   const role = useSmartHomeStore((s) => s.role)
   const mode = useSmartHomeStore((s) => s.mode)
   const planSaving = useSmartHomeStore((s) => s.planSaving)
-  const floorplan = useSmartHomeStore((s) => s.floorplan)
+  const plans = useSmartHomeStore((s) => s.plans)
+  const floorplan = useSmartHomeStore((s) => s.mode === 'edit' ? s.draftPlan : s.floorplan)
+  const loading = useSmartHomeStore((s) => s.loading)
   const types = useSmartHomeStore((s) => s.types)
   const devices = useSmartHomeStore((s) => s.devices)
   const robotTracks = useSmartHomeStore((s) => s.robotTracks)
   const robotStarting = useSmartHomeStore((s) => s.robotStarting)
-  const filterRoomId = useSmartHomeStore((s) => s.filterRoomId)
+  const selectedRoomId = useSmartHomeStore((s) => s.filterRoomId)
   const searchQuery = useSmartHomeStore((s) => s.searchQuery)
   const selectedDeviceId = useSmartHomeStore((s) => s.selectedDeviceId)
   const selectedFurnitureId = useSmartHomeStore((s) => s.selectedFurnitureId)
   const {
     setMode, setFilterRoom, setSearchQuery, selectItem, sendDeviceCommand, startRobotClean,
-    stopRobotClean, setRightTab,
+    stopRobotClean, setRightTab, switchPlan,
   } = useSmartHomeStore.getState()
 
   const [typeFilter, setTypeFilter] = useState('')
   const rooms = floorplan?.rooms ?? []
-  const roomByItem = new Map(floorplan?.furniture.map((item) => [item.id, item.roomId]))
+  const filterRoomId = rooms.some((room) => room.id === selectedRoomId) ? selectedRoomId : null
+  const [kind, setKind] = useState('全部')
+  const items = floorplan?.furniture ?? []
   const deviceList = Object.values(devices)
-  const typeCodes = new Set(deviceList.map((device) => device.type_code))
+  const typeCodes = new Set([...deviceList, ...items].map((d) => d.type_code))
   const availableTypes = types.filter((type) => typeCodes.has(type.type_code))
   const activeType = typeCodes.has(typeFilter) ? typeFilter : undefined
   const query = searchQuery.trim().toLowerCase()
-  const groups = [...rooms, { id: null, name: '未分配' }].map(({ id, name }) => ({
-    id,
-    name,
-    devices: deviceList.filter((device) => {
-      if (activeType && device.type_code !== activeType) return false
-      const roomId = device.furnitureId == null ? device.roomId : roomByItem.get(device.furnitureId)
-      const matchesRoom = id === null ? !rooms.some((room) => room.id === roomId) : roomId === id
-      return matchesRoom && (device.name ?? device.deviceId).toLowerCase().includes(query)
+  const matches = (code: string, name: string) => (!activeType || code === activeType) && name.toLowerCase().includes(query)
+  const bound = new Map(items.filter((item) => item.deviceId).map((item) => [item.deviceId, item]))
+  const controllable = new Set(types.filter((type) => type.capabilities.length).map((type) => type.type_code))
+  const groups = rooms.map(({ id, name }) => ({
+    id, name,
+    devices: kind === '家具' ? [] : deviceList.filter((device) => {
+      const item = bound.get(device.deviceId)
+      return (item ? item.roomId : device.roomId) === id && matches(device.type_code, item?.name ?? device.name!)
     }),
+    objects: items.filter((item) => item.roomId === id && !item.deviceId && matches(item.type_code, item.name)
+      && (kind === '全部' || (kind === '设备') === controllable.has(item.type_code))),
   }))
-  const visibleGroups = groups.filter(({ id, devices }) => devices.length > 0 && (filterRoomId === null || id === filterRoomId))
+  const visibleGroups = groups.filter(({ id, devices, objects }) =>
+    (devices.length || objects.length) && (filterRoomId === null || id === filterRoomId))
 
   function isDeviceOn({ deviceId, type_code, current_state }: DeviceProjection) {
     if (type_code === 'curtain') return Number(current_state.open_percent) > 0
@@ -58,7 +65,10 @@ export function SidebarCatalog() {
   let staggerIndex = 0
 
   function renderDevice(device: DeviceProjection) {
-    const { deviceId, furnitureId, name = '设备', type_code: code, current_state: state } = device
+    const { deviceId, type_code: code, current_state: state } = device
+    const item = bound.get(deviceId)
+    const furnitureId = item?.id
+    const name = item?.name ?? device.name
     const selected = selectedDeviceId === deviceId || (furnitureId != null && selectedFurnitureId === furnitureId)
     const lamp = code === 'lamp'
     const curtain = code === 'curtain'
@@ -147,10 +157,24 @@ export function SidebarCatalog() {
       </div>
 
       <header className="catalog-heading">
-        <h2 id="catalog-title">设备</h2>
+        <h2 id="catalog-title" className="min-w-0 flex-1">
+          <select className="home-picker" aria-label="切换户型" disabled={loading || planSaving} value={floorplan?.id ?? ''}
+            onChange={(event) => {
+              if (event.target.value === 'new') onNewHome()
+              else void switchPlan(Number(event.target.value))
+            }}>
+            {!floorplan && <option value="">暂无户型</option>}
+            {plans.map((p) => <option value={p.id} key={p.id}>{p.name}</option>)}
+            {role === 'admin' && <option value="new">＋ 新建空白户型</option>}
+          </select>
+        </h2>
         <span className="p3-count-tag">{runningCount} ON</span>
       </header>
       <div className="space-y-2 px-3 pt-2.5 pb-2">
+        <div role="group" aria-label="物品分类" className="segments grid grid-cols-3">
+          {['全部', '设备', '家具'].map((k) => <button key={k} type="button" aria-pressed={k === kind}
+            onClick={() => { setKind(k); setTypeFilter('') }}>{k}</button>)}
+        </div>
         <div className="glass-well catalog-search">
           <Search className="size-3.5 shrink-0 text-(--text-secondary)" aria-hidden="true" />
           <input
@@ -190,10 +214,27 @@ export function SidebarCatalog() {
         {visibleGroups.map((group) => (
           <section key={group.id ?? 'unassigned'} aria-label={group.name}>
             <h3 className="p3-room-label">{group.name}</h3>
-            <ul className="space-y-1.5">{group.devices.map(renderDevice)}</ul>
+            <ul className="space-y-1.5">
+              {group.devices.map(renderDevice)}
+              {group.objects.map((item) => {
+                const Icon = DEVICE_ICONS[item.type_code as keyof typeof DEVICE_ICONS] ?? Armchair
+                return (
+                  <li key={item.id} className="device-row" data-selected={item.id === selectedFurnitureId}>
+                    <button type="button" className="device-row-select" aria-pressed={item.id === selectedFurnitureId}
+                      onClick={() => selectItem(item.id, null)}>
+                      <span className="device-medallion"><Icon size={15} /></span>
+                      <span className="min-w-0">
+                        <span className="device-row-name block truncate text-[13px] font-bold">{item.name}</span>
+                        <span className="device-row-meta block truncate text-[11px]">{item.id < 0 && controllable.has(item.type_code) && '待绑定 · '}{item.w_cm} × {item.h_cm} cm</span>
+                      </span>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
           </section>
         ))}
-        {visibleGroups.length === 0 && <p className="px-2 py-3 text-xs text-(--text-secondary)">无匹配设备</p>}
+        {visibleGroups.length === 0 && <p className="px-2 py-3 text-xs text-(--text-secondary)">无匹配物品</p>}
       </div>
       {role === 'admin' && (
         <div className="catalog-footer">
