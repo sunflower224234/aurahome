@@ -4,7 +4,9 @@ import { useState } from 'react'
 import {
   Battery,
   Bot,
+  ChevronDown,
   Droplets,
+  History,
   Home,
   Map as MapIcon,
   Play,
@@ -181,6 +183,7 @@ export function EnvPanel() {
   const active = sensed.find((r) => r.id === roomId) ?? sensed[0]
   const sampleList = all.filter((s) => s.roomId === active?.id)
   const rules = envRules.filter((r) => r.roomId === active?.id || r.roomId === null)
+  const recentLogs = envLogs.filter((log) => log.roomId === active?.id || log.roomId === null).slice(0, 6)
 
   return (
     <div className="automation-panel">
@@ -282,21 +285,25 @@ export function EnvPanel() {
         </section>
       )}
 
-      {envLogs.length > 0 && (
-        <div className="space-y-2">
-          <div className="p3-section-title">调节日志</div>
-          <div className="space-y-2">
-            {envLogs.filter((log) => log.roomId === active?.id || log.roomId === null).slice(0, 6).map((log) => (
-              <div key={log.id} className="glass-well space-y-1 px-3 py-2 text-[11px] leading-relaxed">
-                <div className="flex items-start justify-between gap-2 font-semibold text-(--text-primary)">
-                  <span>
-                    {envRules.find((rule) => rule.id === log.ruleId)?.name ?? '规则'} · {ENV_LOG_STATUS_LABELS[log.status] ?? RUN_STATUS_LABELS[log.status] ?? log.status}
-                  </span>
-                  <span className="shrink-0 text-[10px] tabular-nums text-(--text-secondary)">
+      {recentLogs.length > 0 && (
+        <details className="env-history" key={active?.id}>
+          <summary>
+            <History size={15} aria-hidden="true" /> 调节日志
+            <ChevronDown className="ml-auto" size={15} aria-hidden="true" />
+          </summary>
+          <ol>
+            {recentLogs.map((log) => (
+              <li key={log.id} className="space-y-1 py-3 text-xs leading-relaxed">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-semibold">{envRules.find((rule) => rule.id === log.ruleId)?.name ?? '规则'}</span>
+                  <time dateTime={log.loggedAt} className="shrink-0 text-[11px] tabular-nums text-(--text-secondary)">
                     {new Date(log.loggedAt).toLocaleTimeString('zh-CN')}
-                  </span>
+                  </time>
                 </div>
-                <div className="text-(--text-secondary)">{logReason(log.reason, envRules)}</div>
+                <div className="text-(--text-secondary)">
+                  {ENV_LOG_STATUS_LABELS[log.status] ?? RUN_STATUS_LABELS[log.status] ?? log.status}
+                  {log.status !== 'matched' && ` · ${logReason(log.reason, envRules)}`}
+                </div>
                 {log.actions.map((a, idx) => (
                   <div key={idx} className="automation-log-entry">
                     <div className="font-semibold">
@@ -305,10 +312,10 @@ export function EnvPanel() {
                     {logReason(a.reason, envRules)}
                   </div>
                 ))}
-              </div>
+              </li>
             ))}
-          </div>
-        </div>
+          </ol>
+        </details>
       )}
     </div>
   )

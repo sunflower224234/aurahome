@@ -1696,6 +1696,22 @@ input[type="range"]:disabled { opacity: 0.45; }
 }
 .env-rule-switch:disabled { cursor: wait; opacity: 0.6; }
 
+.env-history summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  list-style: none;
+  cursor: pointer;
+}
+.env-history summary::-webkit-details-marker { display: none; }
+.env-history[open] summary, .env-history summary:hover { color: var(--p3-accent); }
+.env-history[open] summary svg:last-child { transform: rotate(180deg); }
+.env-history li { border-top: 1px solid var(--p3-border-subtle); }
+
 .automation-log-entry {
   padding: 3px 0 3px 8px;
   border-inline-start: 2px solid var(--p3-border);
