@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import { useModal } from '../../utils/useModal'
-import { AirVent, Blinds, Bot, Lamp, X } from 'lucide-react'
+import { AirVent, Blinds, Bot, Lamp, LockKeyhole, X } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { Room } from '../../types/smarthome'
 import { partitions } from './furnitureGeometry'
 
 const KIT = [
   ['lamp', '智能灯', Lamp], ['ac', '空调', AirVent],
-  ['curtain', '智能窗帘', Blinds], ['robot', '机器人与充电桩', Bot],
+  ['curtain', '智能窗帘', Blinds], ['robot', '扫地机器人', Bot],
 ] as const
 
 export function NewHome({ close }: { close: () => void }) {
@@ -30,15 +30,18 @@ export function NewHome({ close }: { close: () => void }) {
         close()
         void createBlankRoom(name.trim(), width, height)
       }}>
-        <label>户型名称<input required className="glass-field" maxLength={64} value={name} onChange={(e) => setName(e.target.value)} /></label>
-        {duplicate && <p role="alert">名称已使用，请为新户型另取一个名称。</p>}
+        <label className="block">户型名称<input required className="glass-field" maxLength={64} value={name} onChange={(e) => setName(e.target.value)} /></label>
+        {duplicate && <p role="alert">户型名称已存在</p>}
         <div className="grid grid-cols-2 gap-3">
           <label>宽度 (cm)<input required type="number" className="glass-field" min="240" max="5000" step="40"
             value={width || ''} onChange={(e) => setWidth(Number(e.target.value))} /></label>
           <label>进深 (cm)<input required type="number" className="glass-field" min="240" max="5000" step="40"
             value={height || ''} onChange={(e) => setHeight(Number(e.target.value))} /></label>
         </div>
-        <p>{(width * height / 10000).toFixed(2)} ㎡ · 按 40 cm 清扫网格设置尺寸。新户型默认私密，保留已有户型和本页草稿。</p>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-(--text-secondary)">
+          <span><strong className="text-(--text-primary)">{width && height ? width * height / 10000 : '—'} ㎡</strong> · 40 cm 网格</span>
+          <span className="inline-flex items-center gap-1"><LockKeyhole size={13} /> 默认私密</span>
+        </div>
         <div className="flex justify-end gap-2">
           <button type="button" className="glass-btn-secondary" onClick={close}>取消</button>
           <button type="submit" className="glass-btn-primary" disabled={!name.trim() || duplicate}>创建并布置</button>
@@ -68,7 +71,7 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
     <dialog ref={dialog} className="island device-type-sheet layout-settings" data-time={time}
       aria-label={smart ? '智能布置' : '房间设置'} onCancel={close}>
       <header className="device-type-sheet-header flex items-center justify-between px-5 py-3">
-        <h2 className="font-black">{smart ? '智能布置' : '房间设置'} · {room.name}</h2>
+        <h2 className="truncate font-bold">{smart ? '智能布置' : '房间设置'} · {allRooms ? '全屋' : room.name}</h2>
         <button type="button" className="glass-btn-secondary glass-icon-button" aria-label="关闭" onClick={close}><X size={16} /></button>
       </header>
       <form className="min-h-0 space-y-4 overflow-y-auto p-5 text-[13px]" onSubmit={(event) => {
@@ -85,7 +88,7 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
           const name = String(values.get('room')).trim()
           const title = String(values.get('title')).trim()
           if (!name || !title || plan.rooms.some((r) => r !== room && r.name === name)) {
-            setError('名称不能为空，房间名称不能重复。')
+            setError(!name || !title ? '请填写户型和房间名称' : '房间名称已存在')
             return
           }
           const moved = wall && (Number(values.get('split')) !== wall.split || Number(values.get('offset')) !== wall.offset)
@@ -100,34 +103,37 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
         close()
       }}>
         {smart ? <>
-          <div className="flex items-center justify-between gap-2">
-            <div className="p3-section-title">补齐{allRooms ? '全屋' : '当前房间'}的设备</div>
-            {plan.rooms.length > 1 && <label className="flex items-center gap-2">
-              <input type="checkbox" checked={allRooms} onChange={(e) => setAllRooms(e.target.checked)} />
-              全部 {plan.rooms.length} 个房间
-            </label>}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">补齐设备</h3>
+            {plan.rooms.length > 1 && <div className="segments" role="group" aria-label="布置范围">
+              <button type="button" aria-pressed={!allRooms} onClick={() => setAllRooms(false)}>当前房间</button>
+              <button type="button" aria-pressed={allRooms} onClick={() => setAllRooms(true)}>全屋</button>
+            </div>}
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="kit-grid">
             {KIT.map(([code, label, Icon]) => {
               const exists = targets.every((r) => plan.furniture.some((f) => f.type_code === code && (code === 'robot' || f.roomId === r.id)))
               const missingDock = code === 'robot' && !plan.dock
-              return <label className="glass-card flex items-center gap-2 p-3 font-bold" key={code}>
+              return <label className="kit-item" key={code}>
+                <Icon size={16} aria-hidden="true" /> {label}
                 <input type="checkbox" name="kit" value={code} disabled={exists || missingDock} defaultChecked={!missingDock} />
-                <Icon size={17} /> {label} {exists && '· 已有'} {missingDock && '· 无桩'}
+                {(exists || missingDock) && <span>{exists ? '已配备' : '缺少充电桩'}</span>}
               </label>
             })}
           </div>
-          <div className="glass-well space-y-2 p-3">
-            <label className="flex items-center gap-2 font-bold"><input name="setup" type="checkbox" defaultChecked />配置全屋感知与联动</label>
-            <p>为每个房间补齐温湿度、光照和人体传感器。按已有灯、空调和窗帘更新回家、离家、睡眠场景及各房间的自动规则，保留已设阈值和自定义规则。</p>
-          </div>
-          <p>优先放回原房间未上图的同类设备。全屋共用一台机器人，停靠在充电桩。应用后可撤销，保存时生效。</p>
+          <label className="flex items-center gap-2 font-semibold"><input name="setup" type="checkbox" defaultChecked />同步配置全屋传感器和联动</label>
+          <details className="setup-notes">
+            <summary>布置说明</summary>
+            <p>优先使用房间内已有设备。全屋共用一台扫地机器人，放在充电桩处。</p>
+            <p>勾选全屋联动后，会补齐各房间的温湿度、光照和人体传感器，更新预设场景和规则，保留阈值和自定义规则。</p>
+            <p>草稿可撤销，保存后生效。</p>
+          </details>
         </> : <>
           <div className="grid grid-cols-2 gap-3">
             <label>户型名称<input required className="glass-field" name="title" maxLength={64} defaultValue={plan.name} /></label>
             <label>房间名称<input required className="glass-field" name="room" maxLength={48} defaultValue={room.name} /></label>
           </div>
-          <label className="flex items-center gap-2"><input type="checkbox" name="public" defaultChecked={room.is_public} />允许访客查看本房间及控制灯具</label>
+          <label className="flex items-center gap-2"><input type="checkbox" name="public" defaultChecked={room.is_public} />允许访客查看房间、控制灯具</label>
           {wall && <div className="glass-well space-y-3 p-3">
             <select aria-label="选择隔墙" className="glass-field" value={index} onChange={(e) => setIndex(Number(e.target.value))}>
               {walls.map((w, i) => <option key={w.id} value={i}>{w.left.name} / {w.right.name}</option>)}
@@ -136,7 +142,7 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
               <label>隔墙坐标 (cm)<input className="glass-field" type="number" name="split" required defaultValue={wall.split} /></label>
               <label>门中心距墙起点 (cm)<input className="glass-field" type="number" name="offset" required defaultValue={wall.offset} /></label>
             </div>
-            {linked && <p>「{wall.right.name}」仍关联传感器、规则或独立设备。可以移动隔墙，暂不能合并。</p>}
+            {linked && <p>「{wall.right.name}」有关联设备或规则，暂不能合并。</p>}
             <button type="button" disabled={linked} className="glass-btn-secondary" onClick={() => {
               if (window.confirm(`拆除隔墙，合并到「${wall.left.name}」？合并后仅在两个房间均公开时允许访客访问。`)) {
                 addPartition(wall.merged)
