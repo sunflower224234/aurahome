@@ -9,7 +9,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
 import type { DeviceProjection, DeviceType, FloorPlanSnapshot, PlacedFurniture, RobotPlanResponse, RobotTrack, Role, Room, TimeOfDay } from '../../types/smarthome'
 import { ENUM_LABELS, ROBOT_STATE_LABELS } from '../../utils/labels'
 import { playDropSound, playToggleSound } from '../../utils/sound'
-import { FURNITURE_MIME, placementRoom, furnitureBounds, snapCoordinate } from '../floorplan/furnitureGeometry'
+import { FURNITURE_MIME, placementRoom, furnitureBounds, snapCoordinate, fitPlanScale } from '../floorplan/furnitureGeometry'
 import { buildArchitecture } from './architecture3d'
 import type { OpeningHit } from './architecture3d'
 import { createBlueprintSheet } from './blueprintCanvas3d'
@@ -66,7 +66,7 @@ type FurnitureDrag = PointerPress & {
   moved: boolean
 }
 const MIN_DISTANCE = 4.5
-const MAX_DISTANCE = 18.5
+const DEFAULT_MAX_DISTANCE = 18.5
 const FIELD_OF_VIEW = 35
 
 function canEdit(props: Props) {
@@ -118,7 +118,7 @@ function overheadPlanDestination(
   const target = cmToWorld(plan, (bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2, 0)
   const widthCm = Math.max(100, bounds.right - bounds.left)
   const heightCm = Math.max(100, bounds.bottom - bounds.top)
-  const fit = Math.max(0.06, Math.min((clientWidth - 148) / widthCm, (clientHeight - 136) / heightCm))
+  const fit = Math.max(0.06, fitPlanScale(clientWidth, clientHeight, widthCm, heightCm))
   const visibleHeightM = clientHeight / (fit * 100)
   const radius = Math.max(
     MIN_DISTANCE,
@@ -150,7 +150,7 @@ function cameraDestination(plan: FloorPlanSnapshot, guest: boolean, preset: Came
       }
     }
   }
-  orbit.radius = Math.min(distance, MAX_DISTANCE)
+  orbit.radius = Math.min(distance, camera.far * 0.8)
   return { target, orbit }
 }
 
@@ -314,7 +314,6 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   controls.minPolarAngle = 0.12
   controls.maxPolarAngle = Math.PI * 0.43
   controls.minDistance = 3.1
-  controls.maxDistance = MAX_DISTANCE
 
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   let sunbeamGain = initialMood.sunbeamGain
@@ -409,7 +408,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     overlay.group.visible = clamped > 0.78
 
     // Smooth cinema crane interpolation between zenith overhead blueprint and target 3D framing.
-    // Call camera.lookAt directly instead of controls.update() so OrbitControls never clamps phi >= 0.12 or radius <= MAX_DISTANCE!
+    // Avoid OrbitControls clamping the animated camera to the normal viewing limits.
     const camStart = mode === 'intro' ? 0.18 : 0.0
     const camT = THREE.MathUtils.smoothstep(clamped, camStart, 1.0)
     const easedCam = camT * camT * (3 - 2 * camT)
@@ -561,6 +560,9 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     camera.aspect = aspect
     camera.fov = FIELD_OF_VIEW + THREE.MathUtils.clamp((1.2 - aspect) * 18, 0, 18)
     camera.updateProjectionMatrix()
+    // A tall workspace needs more camera distance to fit the entire home.
+    const overview = cameraDestination(plan, guest, { id: 'overview' }, camera)
+    controls.maxDistance = Math.max(DEFAULT_MAX_DISTANCE, overview.orbit.radius)
     if (densityChanged) {
       renderer.setPixelRatio(density)
       composer.setPixelRatio(density)
@@ -568,7 +570,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     renderer.setSize(clientWidth, clientHeight, false)
     composer.setSize(clientWidth, clientHeight)
     if (framingPreset) {
-      const fit = cameraDestination(plan, guest, framingPreset, camera)
+      const fit = framingPreset.id === 'overview' ? overview : cameraDestination(plan, guest, framingPreset, camera)
       if (fitted) {
         destination = fit
       } else {

@@ -8,6 +8,14 @@ export function newLayoutId() {
 
 export const FURNITURE_MIME = 'application/x-aurahome-type'
 
+// Keep the plan and the overhead frame of the 3D transition at the same scale.
+export function fitPlanScale(viewWidth: number, viewHeight: number, widthCm: number, heightCm: number) {
+  return Math.min(
+    (viewWidth - Math.min(148, viewWidth * 0.21)) / widthCm,
+    (viewHeight - Math.min(136, viewHeight * 0.24)) / heightCm,
+  )
+}
+
 export function roomClip(polygon: FloorPlanSnapshot['rooms'][number]['polygon']) {
   return (context: Konva.Context) => {
     const [first, ...rest] = polygon

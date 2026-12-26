@@ -7,7 +7,7 @@ import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { DeviceProjection, FloorPlanSnapshot, Opening, PlacedFurniture, TimeOfDay, Wall } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
 import { useNow } from '../../utils/useNow'
-import { newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from './furnitureGeometry'
+import { newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds, fitPlanScale } from './furnitureGeometry'
 import type { Bounds, WallDirection } from './furnitureGeometry'
 import { BlueprintAnnotations, Door, Floors, Walls } from './Architecture'
 import { AirflowLayer, CleaningOverlay, LampGlows } from './CanvasEffects'
@@ -388,7 +388,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
           )}
           {!loading && !loadFailed && role === 'admin' && (
             <button type="button" disabled={planSaving} onClick={onNewHome} className="glass-btn-primary">
-              <Plus size={15} aria-hidden="true" /> 新建房间
+              <Plus size={15} aria-hidden="true" /> 新建空白户型
             </button>
           )}
         </div>
@@ -442,6 +442,8 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
               key={id}
               type="button"
               className={TOOL}
+              aria-label={label}
+              title={label}
               aria-pressed={timeOfDay === id}
               onClick={(event) => {
                 if (timeOfDay !== id) {
@@ -451,7 +453,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
                 }
               }}
             >
-              <Icon size={14} aria-hidden="true" /> {label}
+              <Icon size={14} aria-hidden="true" /> <span>{label}</span>
             </button>
           ))}
         </div>
@@ -470,7 +472,8 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
         )}
       </div>
       {editing && (
-        <div className={CAPSULE + ' edit-tools'} role="group" aria-label="布置工具">
+        <div className={CAPSULE + ' edit-tools'} role="group" aria-label="布置工具"
+          data-plan-view={stagePhase === '2d'} data-dirty={dirty}>
           {stagePhase === '2d' && (['vertical', 'horizontal'] as const).map((dir) => (
             <button key={dir} type="button" className={TOOL} disabled={editLocked}
               aria-pressed={partition === dir} title="移动鼠标预览，点选门的位置，Esc 取消"
@@ -531,7 +534,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   const height = role === 'guest' && plan.rooms.length > 0
     ? Math.max(...plan.rooms.flatMap(({ polygon }) => polygon.map(({ y_cm }) => y_cm)))
     : plan.height_cm
-  const fit = Math.min((size.width - 148) / width, (size.height - 136) / height)
+  const fit = fitPlanScale(size.width, size.height, width, height)
   const scale = Math.max(0.06, fit * zoom)
   const view = {
     x: (size.width - width * scale) / 2,
@@ -857,7 +860,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
             data-handoff={handoffState}
             aria-hidden={!view3d}
           >
-            <Suspense fallback={<p className="floorplan-3d-unavailable" role="status">LOADING 3D…</p>}>
+            <Suspense fallback={<p className="floorplan-3d-unavailable" role="status">正在加载 3D 视图…</p>}>
               <Floorplan3DCanvas
                 plan={plan} devices={devices} role={role} robotLocked={editLocked}
                 robotTrack={activeRobotTrack} robotPlan={currentRobotPlan} showOverlay={showOverlay}

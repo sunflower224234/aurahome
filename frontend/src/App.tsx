@@ -202,7 +202,9 @@ function Workspace({ user }: { user: UserProfile }) {
           {role !== 'guest' && (
             <button
               type="button"
-              className="header-pill"
+              className="header-pill header-logs"
+              aria-label="日志"
+              title="系统日志"
               aria-haspopup="dialog"
               onClick={(event) => {
                 triggerP3RSparks(event.clientX, event.clientY)
@@ -210,7 +212,7 @@ function Workspace({ user }: { user: UserProfile }) {
                 setLogsOpen(true)
               }}
             >
-              <ClipboardList size={15} aria-hidden="true" /> 日志
+              <ClipboardList size={15} aria-hidden="true" /> <span>日志</span>
             </button>
           )}
           <div ref={accountMenuRef} className="relative">
