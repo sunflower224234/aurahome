@@ -62,6 +62,8 @@ export function LoginScreen() {
             key={id}
             type="button"
             className="p3-phase-btn"
+            aria-label={label}
+            title={label}
             aria-pressed={timeOfDay === id}
             onClick={(event) => switchPhase(id, label, en, code, event)}
           >
@@ -101,8 +103,7 @@ export function LoginScreen() {
 
         <section className="island auth-card" aria-labelledby="sign-in-title">
           <header className="auth-card-head">
-            <h2 id="sign-in-title">登录</h2>
-            <span>SIGN IN</span>
+            <h2 id="sign-in-title">账号登录</h2>
           </header>
 
           <form
@@ -120,7 +121,6 @@ export function LoginScreen() {
               className="glass-field auth-input"
               name="username"
               autoComplete="username"
-              placeholder="admin"
               required
             />
 
@@ -132,7 +132,6 @@ export function LoginScreen() {
                 name="password"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
-                placeholder="••••••••"
                 required
               />
               <button
@@ -163,13 +162,14 @@ export function LoginScreen() {
                 </>
               ) : (
                 <>
-                  进入系统 <ArrowRight size={17} aria-hidden="true" />
+                  登录 <ArrowRight size={17} aria-hidden="true" />
                 </>
               )}
             </button>
           </form>
 
-          <div className="auth-demo-accounts" aria-label="演示账号">
+          <div className="auth-demo-accounts" role="group" aria-labelledby="demo-title">
+            <h3 id="demo-title">演示登录</h3>
             {DEMO_ACCOUNTS.map(({ username, password, label, Icon }) => (
               <button
                 key={username}
