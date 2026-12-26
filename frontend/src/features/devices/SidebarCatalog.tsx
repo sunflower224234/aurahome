@@ -5,6 +5,7 @@ import type { DeviceProjection } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
 import { triggerP3RSparks, triggerP3RTransition } from '../../utils/p3rMotion'
 import { playP3RBladeTick } from '../../utils/sound'
+import { CatalogHeading } from './CatalogHeading'
 
 const DEVICE_ICONS = { lamp: Lamp, ac: AirVent, curtain: Blinds, robot: Bot }
 
@@ -12,9 +13,7 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
   const role = useSmartHomeStore((s) => s.role)
   const mode = useSmartHomeStore((s) => s.mode)
   const planSaving = useSmartHomeStore((s) => s.planSaving)
-  const plans = useSmartHomeStore((s) => s.plans)
   const floorplan = useSmartHomeStore((s) => s.mode === 'edit' ? s.draftPlan : s.floorplan)
-  const loading = useSmartHomeStore((s) => s.loading)
   const types = useSmartHomeStore((s) => s.types)
   const devices = useSmartHomeStore((s) => s.devices)
   const robotTracks = useSmartHomeStore((s) => s.robotTracks)
@@ -25,7 +24,7 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
   const selectedFurnitureId = useSmartHomeStore((s) => s.selectedFurnitureId)
   const {
     setMode, setFilterRoom, setSearchQuery, selectItem, sendDeviceCommand, startRobotClean,
-    stopRobotClean, setRightTab, switchPlan,
+    stopRobotClean, setRightTab,
   } = useSmartHomeStore.getState()
 
   const [typeFilter, setTypeFilter] = useState('')
@@ -156,20 +155,8 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
         </div>
       </div>
 
-      <header className="catalog-heading">
-        <h2 id="catalog-title" className="min-w-0 flex-1">
-          <select className="home-picker" aria-label="切换户型" disabled={loading || planSaving} value={floorplan?.id ?? ''}
-            onChange={(event) => {
-              if (event.target.value === 'new') onNewHome()
-              else void switchPlan(Number(event.target.value))
-            }}>
-            {!floorplan && <option value="">暂无户型</option>}
-            {plans.map((p) => <option value={p.id} key={p.id}>{p.name}</option>)}
-            {role === 'admin' && <option value="new">＋ 新建空白户型</option>}
-          </select>
-        </h2>
-        <span className="p3-count-tag">{runningCount} ON</span>
-      </header>
+      <CatalogHeading floorplan={floorplan} runningCount={runningCount}
+        onNewHome={role === 'admin' ? onNewHome : undefined} />
       <div className="space-y-2 px-3 pt-2.5 pb-2">
         <div role="group" aria-label="物品分类" className="segments grid grid-cols-3">
           {['全部', '设备', '家具'].map((k) => <button key={k} type="button" aria-pressed={k === kind}
