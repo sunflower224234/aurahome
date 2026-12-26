@@ -39,6 +39,9 @@ function LogEntry({ item, previous }: { item: SystemLogItem; previous?: SystemLo
   const role = Object.hasOwn(ROLE_LABELS, item.role) ? ROLE_LABELS[item.role as Role] : item.role === 'system' ? '系统' : '未登录'
   const status = Object.hasOwn(statuses, item.status) ? statuses[item.status] : '已记录'
   const actor = item.actor === 'system' ? '系统' : item.actor.replace(/^user:/, '')
+  // A historical log can refer to a rule that has since been renamed or removed.
+  const ruleId = /^rule:(\d+):\d+$/.exec(item.actor)?.[1]
+  const actorLabel = ruleId ? /^规则「(.+)」提交 /.exec(item.detail)?.[1] ?? `规则 ${ruleId}` : actor
   const date = new Date(item.created_at)
   const dateLabel = day.format(date)
   const startOfDay = !previous || day.format(new Date(previous.created_at)) !== dateLabel
@@ -50,7 +53,7 @@ function LogEntry({ item, previous }: { item: SystemLogItem; previous?: SystemLo
         <summary>
           <time dateTime={item.created_at}>{clock.format(date)}</time>
           <strong>{title}</strong>
-          <span className="truncate" title={actor}>{actor}</span>
+          <span className="truncate" title={actorLabel}>{actorLabel}</span>
           <span className="log-state" data-level={item.level}>
             {item.level !== 'info' && level + ' · '}{status}
           </span>

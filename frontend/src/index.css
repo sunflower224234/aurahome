@@ -2491,7 +2491,7 @@ input[type="range"]:disabled { opacity: 0.45; }
 .log-entry details { border-bottom: 1px solid var(--p3-border-subtle); }
 .log-entry summary {
   display: grid;
-  grid-template-columns: 58px minmax(0, 1.3fr) minmax(0, 1fr) auto 14px;
+  grid-template-columns: 58px minmax(0, 1fr) minmax(0, 1.3fr) auto 14px;
   align-items: center;
   gap: 10px;
   padding: 14px 4px;
