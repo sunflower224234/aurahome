@@ -131,17 +131,13 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
           <button
             type="button"
             role="switch"
-            className="device-switch"
+            className="control-switch"
             data-lamp={lamp}
             aria-checked={isOn}
             aria-label={name}
             disabled={device.online_status === 'offline' || (robot && (robotStarting || mode === 'edit'))}
             onClick={toggle}
-          >
-            <i className="device-switch-thumb" aria-hidden="true" />
-            <span className="device-switch-on" aria-hidden="true">ON</span>
-            <span className="device-switch-off" aria-hidden="true">OFF</span>
-          </button>
+          />
         )}
       </li>
     )

@@ -7,14 +7,14 @@ export const ROLE_LABELS: Record<Role, string> = {
 }
 
 export const CAP_LABELS: Record<string, string> = {
-  power: '电源开关',
-  brightness: '灯光亮度',
-  color_temp: '色温调节',
+  power: '电源',
+  brightness: '亮度',
+  color_temp: '色温',
   mode: '运行模式',
   target_temp: '目标温度',
-  fan_speed: '风速档位',
-  open_percent: '窗帘开合度',
-  battery: '当前电量',
+  fan_speed: '风速',
+  open_percent: '开合度',
+  battery: '电量',
   target_humidity: '目标湿度',
 }
 

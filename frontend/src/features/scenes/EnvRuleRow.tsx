@@ -53,7 +53,7 @@ export function EnvRuleRow({ rule, editable, expanded, onExpand }: EnvRuleRowPro
           )}
         </button>
         {editable ? (
-          <button type="button" className="env-rule-switch" role="switch" disabled={busy}
+          <button type="button" className="control-switch" role="switch" disabled={busy}
             aria-label={rule.name} aria-checked={rule.enabled} title={rule.enabled ? '停用' : '启用'}
             onClick={() => void save({ ...rule, enabled: !rule.enabled })} />
         ) : (

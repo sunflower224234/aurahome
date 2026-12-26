@@ -41,7 +41,7 @@ function NumberField({
       onKeyDown={(e) => {
         if (e.key === 'Enter') e.currentTarget.blur()
       }}
-      className="w-full bg-transparent font-semibold text-(--text-primary) outline-none"
+      className="glass-field w-full px-2 font-semibold tabular-nums"
     />
   )
 }
@@ -107,7 +107,7 @@ function OverrideRemaining({ until }: { until: string }) {
     const timer = window.setInterval(() => setNow(Date.now()), 10000)
     return () => window.clearInterval(timer)
   }, [])
-  return <span>手动接管 · {Math.max(1, Math.ceil((Date.parse(until) - now) / 60000))} 分钟</span>
+  return <span title="手动接管剩余时间">手动 · {Math.max(1, Math.ceil((Date.parse(until) - now) / 60000))} 分钟</span>
 }
 
 export function DeviceInspector() {
@@ -152,14 +152,9 @@ export function DeviceInspector() {
         <div className="glass-medallion grid size-11 place-items-center">
           <Sliders className="h-4 w-4 text-(--accent-primary)" />
         </div>
-        {mode === 'edit' ? <>
-          <strong className="text-(--accent-primary)">{plan?.smartSetup ? '全屋感知与联动待保存' : '开始布置新家'}</strong>
-          <div className="space-y-2 text-left text-xs leading-relaxed">
-            <p>1 · 在 2D 蓝图中画隔墙，点击确定门的位置。</p>
-            <p>2 · 在下方选择目标房间，拖入家具或使用智能布置。</p>
-            <p>3 · 选中物品调整位置，保存后即可控制设备。</p>
-          </div>
-        </> : <span>选择设备或家具查看详情</span>}
+        {mode === 'edit'
+          ? plan?.smartSetup ? '全屋联动待保存' : '拖入家具，或选择「智能布置」'
+          : '选择设备或家具查看详情'}
       </div>
     )
   }
@@ -190,16 +185,12 @@ export function DeviceInspector() {
           <button
             type="button"
             onClick={() => void sendDeviceCommand(device.deviceId, spec.cap_key, !checked)}
-            className="device-switch"
+            className="control-switch"
             data-lamp={device.type_code === 'lamp'}
             role="switch"
             aria-label={label}
             aria-checked={checked}
-          >
-            <i className="device-switch-thumb" aria-hidden="true" />
-            <span className="device-switch-on" aria-hidden="true">ON</span>
-            <span className="device-switch-off" aria-hidden="true">OFF</span>
-          </button>
+          />
         </div>
       )
     }
@@ -213,7 +204,7 @@ export function DeviceInspector() {
         return (
           <div key={spec.cap_key} className="flex items-center justify-between gap-3 py-2 text-[13px]">
             <span className="font-semibold text-(--text-primary)">{label}</span>
-            <div className="glass-well flex w-28 items-center gap-1 px-2 py-1">
+            <div className="flex w-28 items-center gap-1">
               <NumberField key={device.deviceId} label={label} value={numVal} step={step} onCommit={setValue} />
               {spec.unit && <span className="text-(--text-secondary)">{spec.unit}</span>}
             </div>
@@ -330,40 +321,23 @@ export function DeviceInspector() {
       {furniture && (
         <details className="glass-disclosure" open={mode === 'edit'}>
           <summary>位置与朝向</summary>
-          <div className="grid grid-cols-3 gap-2 text-[12px] tabular-nums">
-            <div className="glass-well min-w-0 p-2">
-              <div className="text-[10px] text-(--text-secondary)">X (cm)</div>
-              {mode === 'edit' && furniture.type_code !== 'robot' ? (
-                <NumberField
-                  key={furniture.id}
-                  label="X"
-                  value={furniture.x_cm}
-                  min={0}
-                  max={plan?.width_cm}
-                  onCommit={(x_cm) => updateDraftFurniture(furniture.id, { x_cm })}
-                />
-              ) : (
-                <div className="font-bold text-(--text-primary)">{Math.round(furniture.x_cm)}</div>
-              )}
-            </div>
-            <div className="glass-well min-w-0 p-2">
-              <div className="text-[10px] text-(--text-secondary)">Y (cm)</div>
-              {mode === 'edit' && furniture.type_code !== 'robot' ? (
-                <NumberField
-                  key={furniture.id}
-                  label="Y"
-                  value={furniture.y_cm}
-                  min={0}
-                  max={plan?.height_cm}
-                  onCommit={(y_cm) => updateDraftFurniture(furniture.id, { y_cm })}
-                />
-              ) : (
-                <div className="font-bold text-(--text-primary)">{Math.round(furniture.y_cm)}</div>
-              )}
-            </div>
-            <div className="glass-well min-w-0 p-2">
-              <div className="text-[10px] text-(--text-secondary)">朝向</div>
-              <div className="font-bold text-(--text-primary)">{furniture.rot_deg}°</div>
+          <div className="grid grid-cols-3 items-end gap-2 text-xs tabular-nums">
+            {(['x_cm', 'y_cm'] as const).map((key) => {
+              const axis = key === 'x_cm' ? 'X' : 'Y'
+              return (
+                <div key={key} className="min-w-0 space-y-1">
+                  <div className="text-(--text-secondary)">{axis} (cm)</div>
+                  {mode === 'edit' && furniture.type_code !== 'robot' ? (
+                    <NumberField label={axis} value={furniture[key]} min={0}
+                      max={key === 'x_cm' ? plan?.width_cm : plan?.height_cm}
+                      onCommit={(value) => updateDraftFurniture(furniture.id, { [key]: value })} />
+                  ) : <div className="font-semibold">{Math.round(furniture[key])}</div>}
+                </div>
+              )
+            })}
+            <div className="space-y-1">
+              <div className="text-(--text-secondary)">朝向</div>
+              <div className={mode === 'edit' && furniture.type_code !== 'robot' ? 'leading-9' : ''}>{furniture.rot_deg}°</div>
             </div>
           </div>
         </details>
@@ -371,19 +345,21 @@ export function DeviceInspector() {
 
       {furniture && deviceType?.category === 'furniture' && (
         <div className="glass-well space-y-2 p-3 text-xs">
-          <div className="p3-section-title">家具尺寸</div>
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="font-semibold">尺寸 (cm)</h4>
+            <span className="text-(--text-secondary)">{furniture.blocks_robot ? '清扫绕行' : '清扫可通行'}</span>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             {(['w_cm', 'h_cm'] as const).map((key) => {
               const label = key === 'w_cm' ? '家具宽度' : '家具进深'
-              return <div key={key} className="glass-card p-2">
-                <span className="text-(--text-secondary)">{label} (cm)</span>
+              return <div key={key} className="space-y-1">
+                <div className="text-(--text-secondary)">{key === 'w_cm' ? '宽度' : '进深'}</div>
                 {mode === 'edit' ? <NumberField label={label} value={furniture[key]} min={1}
                   onCommit={(value) => updateDraftFurniture(furniture.id, { [key]: value })} />
                   : <div className="font-bold">{furniture[key]}</div>}
               </div>
             })}
           </div>
-          <p>{furniture.blocks_robot ? '清扫时机器人会绕开此家具。' : '此物品不占用清扫路径。'}</p>
         </div>
       )}
 
