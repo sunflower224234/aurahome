@@ -53,6 +53,9 @@ def create_app(
         low_battery = float(os.getenv("DEMO_ROBOT_LOW_BATTERY", "20"))
     if event_limit < 1 or not isfinite(override_minutes) or not 0 < override_minutes or not 0 <= low_battery <= 100:
         raise ValueError("无效的演示运行参数")
+    retention_days = int(os.getenv("DEMO_SAMPLE_RETENTION_DAYS", "0"))
+    if not 0 <= retention_days <= 36500:
+        raise ValueError("DEMO_SAMPLE_RETENTION_DAYS 须为 0 到 36500 的整数")
     signal = StreamSignal()
     store = SqlStore(url, event_limit, signal.notify)
     demo = Demo(store, CommandControl(), TelemetryControl(), StateStream(store, signal),
@@ -67,6 +70,10 @@ def create_app(
             async with asyncio.TaskGroup() as group:
                 workers = [group.create_task(supervise(loop)) for loop in
                            (demo.command_loop, demo.environment_loop, demo.robot_loop)]
+                if retention_days:
+                    async def cleanup_samples():
+                        await demo.cleanup_samples(retention_days)
+                    workers.append(group.create_task(supervise(cleanup_samples)))
                 try:
                     yield
                 finally:

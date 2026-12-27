@@ -126,7 +126,7 @@ export const api = {
     plan_revision: number
     furniture: Array<Omit<PlacedFurniture, 'id' | 'deviceId'>>
   }) =>
-    request<{ added: number; skipped: number; conflicts: number; replaced: number }>('/api/furniture/import', {
+    request<{ added: number; skipped: number; conflicts: number; replaced: number; appendError?: string; replaceError?: string }>('/api/furniture/import', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

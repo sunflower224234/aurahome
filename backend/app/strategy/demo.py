@@ -43,6 +43,7 @@ class Demo:
             else:
                 for command in repo.list("command_log", status="accepted"):
                     self.settle_command(repo, command, self.control.timeout(), timestamp())
+                self.automation.quarantine_cross_plan_rules(repo)
                 self.robots.recover(repo)
 
     def reset(self, actor: Actor, preset: str) -> Row:
@@ -127,6 +128,8 @@ class Demo:
 
     def guest_event_visible(self, actor: Actor, item: Row) -> bool:
         with self.store.transaction() as repo:
+            if item["type"] == "plan_changed":
+                return bool(repo.list("room", floor_plan_id=item["payload"]["floorPlanId"], is_public=True, limit=1))
             if item["type"] == "env_sample":
                 room = repo.get("room", item["payload"]["roomId"])
                 return room is not None and room["is_public"]
@@ -206,6 +209,14 @@ class Demo:
         record_log(repo, category="device", action="device_command", target=command["device_id"],
                    detail=f"指令 {command['request_id']} 结算失败。{result['error']['message']}",
                    actor=identity, role=role, level="warning", status=result["status"])
+
+    async def cleanup_samples(self, retention_days: int) -> None:
+        limit = 500
+        while True:
+            before = timestamp(datetime.now(UTC) - timedelta(days=retention_days))
+            with self.store.transaction(write=True) as repo:
+                removed = repo.prune_samples(before, limit)
+            await asyncio.sleep(1 if removed == limit else 60)
 
     async def environment_loop(self) -> None:
         while True:

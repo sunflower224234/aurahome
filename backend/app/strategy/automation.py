@@ -102,7 +102,12 @@ class AutomationService:
         if actor.role != "admin":
             denied()
         with self.store.transaction(write=True) as repo:
-            return self.store_rule(repo, actor, trigger, body, rule_id)
+            prior = self.get_rule(repo, trigger, rule_id) if rule_id is not None else None
+            saved = self.store_rule(repo, actor, trigger, body, rule_id)
+            if prior and (prior["name"] != saved["name"] or prior["room_id"] != saved["roomId"]
+                          or prior["actions_config"] != saved["actions_config"]):
+                repo.delete("scene_preset", rule_id=rule_id)
+            return saved
 
     def store_rule(self, repo: Repository, actor: Actor, trigger: str, body: EnvRule | SceneRule,
                    rule_id: int | None) -> Row:
@@ -139,6 +144,24 @@ class AutomationService:
         self.log_rule(repo, actor, rule, "write", "更新" if prior else "新建")
         return rule_payload(rule)
 
+    @staticmethod
+    def quarantine_cross_plan_rules(repo: Repository) -> None:
+        """Older versions allowed relocation without checking saved rule references."""
+        homes = {room["id"]: room["floor_plan_id"] for room in repo.list("room")}
+        furniture = {f["id"]: f["room_id"] for f in repo.list("furniture_instance")}
+        devices = {d["device_id"]: homes[d["room_id"] or furniture[d["furniture_id"]]]
+                   for d in repo.list("device_instance")}
+        for rule in repo.list("scene_rule", enabled=True):
+            targets = {devices.get(a["deviceId"]) for a in rule["actions_config"]}
+            if rule["room_id"] is not None:
+                targets.add(homes[rule["room_id"]])
+            if len(targets) == 1 and None not in targets:
+                continue
+            repo.update("scene_rule", rule["id"], enabled=False, revision=rule["revision"] + 1)
+            record_log(repo, category="scene" if rule["trigger_type"] == "manual" else "automation",
+                       action="rule_disabled", target=str(rule["id"]), level="warning",
+                       detail=f"规则「{rule['name']}」的设备缺失或跨户型，已停用。请重新选择设备。")
+
     def configure_home(self, repo: Repository, actor: Actor, plan: Row) -> None:
         """Install simulator readings and validated presets in the same transaction as the layout."""
         rooms = [room["id"] for room in plan["rooms"]]
@@ -158,6 +181,7 @@ class AutomationService:
                 added.append(sensor_id)
         repo.update("demo_context", 1, sensors=sensors)
         self.telemetry.sample(repo, sensors, added)
+        managed = {row["rule_id"] for row in repo.list("scene_preset")}
         existing = [r for r in repo.list("scene_rule") if r["room_id"] in rooms]
         devices = [(d["device_id"], d["type_code"], device_room(repo, d)["id"]) for d in repo.list("device_instance")]
         devices = [d for d in devices if d[2] in rooms]
@@ -169,7 +193,8 @@ class AutomationService:
             trigger = "environment" if conditions else "manual"
             prior = next((r for r in existing if r["trigger_type"] == trigger and r["name"] == name
                           and (trigger == "manual" or r["room_id"] == room)), None)
-            if prior and prior["source"] == "safety":
+            # An unmarked rule may be user-authored, including on older databases.
+            if prior and (prior["id"] not in managed or prior["source"] == "safety"):
                 return
             if not actions:
                 if prior and prior["enabled"]:
@@ -182,7 +207,9 @@ class AutomationService:
                          condition_config=prior["condition_config"] if prior else conditions, actions_config=actions)
             if prior and prior["actions_config"] == body.model_dump()["actions_config"] and prior["room_id"] == room:
                 return
-            self.store_rule(repo, actor, trigger, body, prior["id"] if prior else None)
+            saved = self.store_rule(repo, actor, trigger, body, prior["id"] if prior else None)
+            if not prior:
+                repo.add("scene_preset", rule_id=saved["id"])
 
         lights = [key for key, code, _ in devices if code == "lamp"]
         acs = [key for key, code, _ in devices if code == "ac"]

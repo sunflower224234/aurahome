@@ -205,11 +205,21 @@ class DeviceService:
             self.check_device_write(repo, device_id, geometry=moved)
             self.check_binding(repo, device_id, old["type_code"], body)
             if moved:
+                target = {"furniture_id": body.furnitureId, "room_id": body.roomId}
+                if device_room(repo, old)["floor_plan_id"] != device_room(repo, target)["floor_plan_id"]:
+                    self.check_rule_references(repo, device_id)
                 repo.invalidate_stream()
             device = self.control.update_device(repo, device_id, {
                 "name": body.name, "furniture_id": body.furnitureId, "room_id": body.roomId, "fault": body.fault,
             })
             return self.payload(repo, device)
+
+    @staticmethod
+    def check_rule_references(repo: Repository, device_id: str) -> None:
+        for rule in repo.list("scene_rule"):
+            if any(action["deviceId"] == device_id for action in rule["actions_config"]):
+                raise DemoError(409, "DEVICE_IN_USE", "请先解除设备与场景或联动规则的关联。",
+                                {"ruleId": rule["id"], "name": rule["name"]})
 
     def delete(self, actor: Actor, device_id: str) -> None:
         if actor.role != "admin":
@@ -217,9 +227,7 @@ class DeviceService:
         with self.store.transaction(write=True) as repo:
             device = require(repo, "device_instance", device_id)
             self.check_device_write(repo, device_id)
-            for rule in repo.list("scene_rule"):
-                if any(action["deviceId"] == device_id for action in rule["actions_config"]):
-                    raise DemoError(409, "DEVICE_IN_USE", "设备仍被规则引用。", {"ruleId": rule["id"]})
+            self.check_rule_references(repo, device_id)
             for run in repo.list("scene_run", status="running"):
                 if any(action["deviceId"] == device_id and action["status"] == "accepted" for action in run["progress"]):
                     raise DemoError(409, "DEVICE_BUSY", "请等待场景动作结算。")

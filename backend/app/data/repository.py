@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, delete, event, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from .models import Base, EnvSample, StateEvent, StreamHead, SystemLog
+from .models import Base, DeviceInstance, EnvSample, FurnitureInstance, Room, StateEvent, StreamHead, SystemLog
 
 Row = dict[str, Any]
 TABLES = {model.__tablename__: model for model in Base.__subclasses__()}
@@ -30,7 +30,9 @@ class Repository(Protocol):
     def delete(self, table: str, **where: Any) -> None: ...
     def emit(self, kind: str, entity_id: str, payload: Row, ts: str) -> None: ...
     def events_after(self, seq: int) -> list[Row]: ...
+    def layout_rows(self, plan_ids: list[int], public_only: bool) -> list[tuple[Row, Row | None, str | None]]: ...
     def latest_samples(self) -> list[Row]: ...
+    def prune_samples(self, before: str, limit: int) -> int: ...
     def system_logs(
         self, *, include_auth: bool, category: str | None = None, level: str | None = None,
         q: str | None = None, limit: int | None = None,
@@ -95,6 +97,28 @@ class SqlRepository:
     def events_after(self, seq: int) -> list[Row]:
         statement = select(StateEvent).where(StateEvent.seq > seq).order_by(StateEvent.seq).limit(256)
         return [self.fields(record) for record in self.session.scalars(statement)]
+
+    def layout_rows(self, plan_ids: list[int], public_only: bool) -> list[tuple[Row, Row | None, str | None]]:
+        query = (select(Room, FurnitureInstance, DeviceInstance.device_id)
+                 .outerjoin(FurnitureInstance, FurnitureInstance.room_id == Room.id)
+                 .outerjoin(DeviceInstance, DeviceInstance.furniture_id == FurnitureInstance.id)
+                 .where(Room.floor_plan_id.in_(plan_ids))
+                 .order_by(Room.id, FurnitureInstance.id))
+        if public_only:
+            query = query.where(Room.is_public.is_(True))
+        return [(self.fields(room), self.fields(item) if item is not None else None, device_id)
+                for room, item, device_id in self.session.execute(query)]
+
+    def prune_samples(self, before: str, limit: int) -> int:
+        # Keep the most recent reading even for a sensor that stopped reporting.
+        latest = select(func.max(EnvSample.id)).group_by(EnvSample.sensor_id)
+        expired = select(EnvSample.id).where(
+            EnvSample.sampled_at < before, EnvSample.id.not_in(latest)
+        ).order_by(EnvSample.id).limit(limit)
+        ids = list(self.session.scalars(expired))
+        if ids:
+            self.session.execute(delete(EnvSample).where(EnvSample.id.in_(ids)))
+        return len(ids)
 
     def latest_samples(self) -> list[Row]:
         ids = select(func.max(EnvSample.id)).group_by(EnvSample.sensor_id)

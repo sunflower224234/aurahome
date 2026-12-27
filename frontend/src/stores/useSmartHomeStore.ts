@@ -397,6 +397,62 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     }
   }
 
+  // Capture the cursor first so edits during the other reads are replayed by the socket.
+  const fetchWorkspace = async () => {
+    const { role } = get()
+    const snap = await api.getStateSnapshot()
+    const [plans, types, envLatest, scenes, envRules] = await Promise.all([
+      api.getFloorplans(), api.getTypes(), api.getEnvLatest(),
+      role === 'guest' ? [] : api.getScenes(),
+      role === 'guest' ? [] : api.getEnvRules(),
+    ])
+    return { snap, plans, types, envLatest, scenes, envRules }
+  }
+
+  const scheduleSync = (delay: number) => {
+    const id = retireSocket()
+    set({ wsStatus: 'reconnecting' })
+    const sync = async () => {
+      reconnectTimer = null
+      if (get().planSaving) {
+        reconnectTimer = window.setTimeout(sync, 150)
+        return
+      }
+      try {
+        const { snap, plans, types, envLatest, scenes, envRules } = await fetchWorkspace()
+        if (id !== connectionId) return
+        if (get().planSaving) return scheduleSync(150)
+        const floorplan = activePlan(plans)
+        const { dirty, selectedDeviceId, floorplan: previous, followRobot } = get()
+        const changed = floorplan?.id !== previous?.id || floorplan?.plan_revision !== previous?.plan_revision
+        if (dirty && changed && !stalePlan) {
+          stalePlan = true
+          get().pushToast('info', '户型已在其他窗口更新，当前草稿已保留。放弃草稿后可加载新版。')
+        }
+        const snapshot = projectSnapshot(snap, floorplan)
+        ++panelRequest
+        set({
+          ...snapshot, types, plans,
+          followRobot: followRobot && Object.values(snapshot.robotTracks).some(({ pose }) =>
+            pose.state === 'cleaning' || pose.state === 'returning'),
+          envSeason: envLatest.season, envOutdoorTemp: envLatest.outdoor_temp,
+          scenes: rulesFor(floorplan, snapshot.devices, scenes),
+          envRules: rulesFor(floorplan, snapshot.devices, envRules),
+          ...(!dirty && { floorplan, draftPlan: floorplan }),
+          ...(changed && { robotPlan: null, filterRoomId: null, sceneRuns: [], envLogs: [] }),
+        })
+        if (selectedDeviceId && snapshot.devices[selectedDeviceId]) void get().loadStateLogs(selectedDeviceId)
+        else if (selectedDeviceId && !dirty) get().selectItem(null, null)
+        connectSocket(snap.seq)
+      } catch (err) {
+        if (id !== connectionId) return
+        get().pushToast('error', getErrorMsg(err))
+        scheduleSync(1800)
+      }
+    }
+    reconnectTimer = window.setTimeout(sync, delay)
+  }
+
   const connectSocket = (afterSeq: number) => {
     const id = retireSocket()
     set({ wsStatus: 'connecting' })
@@ -412,33 +468,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           expireSession()
           return
         }
-        set({ wsStatus: 'reconnecting' })
-        reconnectTimer = window.setTimeout(async () => {
-          reconnectTimer = null
-          try {
-            const [snap, plans, types] = await Promise.all([
-              api.getStateSnapshot(), api.getFloorplans(), api.getTypes(),
-            ])
-            if (id !== connectionId) return
-            const floorplan = activePlan(plans)
-            const snapshot = projectSnapshot(snap, floorplan)
-            const followRobot = get().followRobot && snap.robotTracks.some(({ pose }) =>
-              pose.state === 'cleaning' || pose.state === 'returning',
-            )
-            const { dirty, planSaving, selectedDeviceId } = get()
-            set({
-              ...snapshot, followRobot, types, plans,
-              ...(!dirty && !planSaving && { floorplan, draftPlan: floorplan }),
-            })
-            if (selectedDeviceId && snapshot.devices[selectedDeviceId]) void get().loadStateLogs(selectedDeviceId)
-            else if (selectedDeviceId) get().selectItem(null, null)
-            connectSocket(snap.seq)
-          } catch (err) {
-            if (id !== connectionId) return
-            get().pushToast('error', getErrorMsg(err))
-            connectSocket(get().seq)
-          }
-        }, code === 4409 ? 300 : 1800)
+        scheduleSync(code === 4409 ? 300 : 1800)
       },
       () => {
         if (id !== connectionId) return
@@ -625,14 +655,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         retireSocket()
         set({ loading: true, loadFailed: false, wsStatus: 'connecting' })
         try {
-          const [plans, types, snap, envLatest, scenes, envRules] = await Promise.all([
-            api.getFloorplans(),
-            api.getTypes(),
-            api.getStateSnapshot(),
-            api.getEnvLatest(),
-            role === 'guest' ? [] : api.getScenes(),
-            role === 'guest' ? [] : api.getEnvRules(),
-          ])
+          const { snap, plans, types, envLatest, scenes, envRules } = await fetchWorkspace()
           if (request !== sessionVersion) return
           stalePlan = false
           const floorplan = activePlan(plans)
@@ -1179,7 +1202,15 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         }
         const summary = `新增 ${preview.added} 件，跳过重复 ${preview.skipped} 件，同名冲突 ${preview.conflicts} 件。`
         let mode: 'append' | 'replace' = 'append'
-        if (preview.conflicts && window.confirm(summary + '确定更新同房间同类型的同名物品，取消则只追加新物品。')) mode = 'replace'
+        if (preview.conflicts) {
+          const options = [
+            preview.replaceError ? '替换不可用：' + preview.replaceError : '确定更新同房间同类型的同名物品。',
+            preview.appendError ? '追加不可用：' + preview.appendError : '取消则只追加新物品。',
+          ]
+          if (window.confirm([summary, ...options].join('\n'))) mode = 'replace'
+          const error = mode === 'replace' ? preview.replaceError : preview.appendError
+          if (error) return get().pushToast('error', error)
+        }
         if (mode === 'append' && !preview.added) return
         if (!window.confirm(summary + (mode === 'append' ? '仅追加新物品，继续吗？' : '将更新冲突项并保留设备绑定，继续吗？'))) return
         const result = await api.importFurniture({ ...batch, mode })
@@ -1192,7 +1223,12 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     applyWsEvent: (ev) => {
       if (ev.seq <= get().seq) return
 
-      if (ev.type === 'device_state') {
+      if (ev.type === 'plan_changed') {
+        const { floorPlanId, plan_revision } = ev.payload as { floorPlanId: number; plan_revision: number }
+        set({ seq: ev.seq })
+        const known = get().plans.find((plan) => plan.id === floorPlanId)
+        if (!known || known.plan_revision < plan_revision) scheduleSync(150)
+      } else if (ev.type === 'device_state') {
         const d = ev.payload as DeviceProjection
         const plan = get().floorplan
         if (!plan || !inPlan(plan, d)) return set({ seq: ev.seq })

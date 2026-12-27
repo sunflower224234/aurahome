@@ -1,6 +1,6 @@
 {
   "contractName": "StateSnapshot / WsEvent",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "signatories": ["lx", "zlx"],
   "unitsAndConventions": {
     "time": "UTC RFC 3339，样例用 Z 后缀。",
@@ -12,7 +12,8 @@
     "snapshot": "GET /api/state/snapshot 返回 {seq,devices,envSamples,robotTracks}。devices 为固定可控设备的最新状态，envSamples 按传感器保留最新记录，robotTracks 每台机器人保留最近任务的 {pose,cleanedCells,trace}。trace 为按步进顺序排列的世界坐标 [x,y]。",
     "transport": "WS /ws/state?afterSeq={seq}。持快照序号订阅，服务端按升序补发已提交且 seq 大于 afterSeq 的事件，再在同一流中继续推送。",
     "resume": "首次连接及重连均先拉取快照并替换 Store，再用该快照 seq 订阅；忽略 seq 小于或等于本地游标的重复事件。历史已回收或检测到序号缺口时重新拉快照。",
-    "envelope": "每个业务帧含 type、seq、ts、entityId、payload。seq 为正整数。四类 type 共用同一序列，entityId 是设备、传感器或机器人 ID。",
+    "envelope": "每个业务帧含 type、seq、ts、entityId、payload。seq 为正整数。五类 type 共用同一序列，entityId 是设备、传感器、机器人或户型 ID。",
+    "plan_changed": "户型创建或版本递增时推送 {floorPlanId,plan_revision}。客户端重取可见户型与状态，保留未提交的草稿并提示冲突。访客只接收含公共房间的户型通知。",
     "device_state": "payload 与快照 devices[] 形状相同，是设备完整状态投影；current_state 为能力键到当前值的映射，online_status 为 online 或 offline，manual_override_until 为时间或 null，updatedAt 为投影更新时间。",
     "command_result": "payload 为 Command / Result 契约的完整终态；终态按 requestId 更新命令反馈。重连后对本地未决命令调用 GET /api/commands/{requestId} 补查。",
     "env_sample": "payload 含 sensorId、roomId、metric、value、unit、quality、sampledAt。quality 为 valid 或 stale；只有未超龄的 valid 读数参与策略求值。",
