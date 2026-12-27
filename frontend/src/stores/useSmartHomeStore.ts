@@ -1,3 +1,4 @@
+import { readTabValue, writeTabValue } from '../utils/tabStorage'
 import { create } from 'zustand'
 import { ApiError, api, openStateSocket, setAuthToken, setUnauthorizedHandler } from '../api/client'
 import { findFurniturePosition, placementRoom, furnitureBounds, newLayoutId, placeItem, findFurnitureRoom } from '../features/floorplan/furnitureGeometry'
@@ -239,14 +240,14 @@ function draftKey(user: UserProfile, plan: FloorPlanSnapshot) {
 
 function restoredDraft(user: UserProfile, plan: FloorPlanSnapshot) {
   const key = draftKey(user, plan)
-  const raw = sessionStorage.getItem(key)
+  const raw = readTabValue(key)
   if (!raw) return
   let draft: FloorPlanSnapshot
   try {
     draft = JSON.parse(raw)
   } catch (err) {
     if (!(err instanceof SyntaxError)) throw err
-    sessionStorage.removeItem(key)
+    writeTabValue(key, null)
     window.alert('本页草稿损坏，已加载上次保存的户型。')
     return
   }
@@ -256,7 +257,7 @@ function restoredDraft(user: UserProfile, plan: FloorPlanSnapshot) {
   } else {
     window.alert('户型已更新，旧版本草稿无法直接恢复，已加载最新户型。')
   }
-  sessionStorage.removeItem(key)
+  writeTabValue(key, null)
 }
 
 function downloadJson(data: object, filename: string) {
@@ -314,7 +315,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
   const activeKey = () => 'aurahome:active:' + get().currentUser!.username
   const activePlan = (plans: FloorPlanSnapshot[]) =>
-    plans.find((p) => p.id === Number(sessionStorage.getItem(activeKey()))) ?? plans[0] ?? null
+    plans.find((p) => p.id === Number(readTabValue(activeKey()))) ?? plans[0] ?? null
 
   const stageDraft = (next: FloorPlanSnapshot) => {
     set((s) => ({
@@ -870,7 +871,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (get().mode !== 'edit' || get().planSaving) return
       if (save && get().dirty && !await get().saveDraftFloorplan()) return
       if (stalePlan) {
-        sessionStorage.removeItem(draftKey(get().currentUser!, get().floorplan!))
+        writeTabValue(draftKey(get().currentUser!, get().floorplan!), null)
         set({ mode: 'monitor', draftHistory: [], dirty: false, draftPlan: null, floorplan: null })
         await get().bootstrap()
         return
@@ -882,7 +883,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
     switchPlan: async (id) => {
       if (get().planSaving || get().loading || id === get().floorplan?.id) return
-      sessionStorage.setItem(activeKey(), String(id))
+      writeTabValue(activeKey(), String(id))
       resetWorkspace()
       set({ ...emptyWorkspace(), timeOfDay: get().timeOfDay })
       await get().bootstrap()
@@ -1297,9 +1298,15 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
 
 // Tab-local drafts are independent for each account, plan and committed revision.
+let warnedDraft: string | null = null
 useSmartHomeStore.subscribe((state, previous) => {
   if (state.role !== 'admin' || !state.floorplan || state.draftPlan === previous.draftPlan) return
   const key = draftKey(state.currentUser!, state.floorplan)
-  if (state.dirty) sessionStorage.setItem(key, JSON.stringify(state.draftPlan))
-  else sessionStorage.removeItem(key)
+  const persisted = writeTabValue(key, state.dirty ? JSON.stringify(state.draftPlan) : null)
+  if (persisted || !state.dirty) {
+    warnedDraft = null
+  } else if (warnedDraft !== key) {
+    warnedDraft = key
+    state.pushToast('info', '浏览器无法暂存草稿。请在刷新或关闭页面前保存户型。')
+  }
 })

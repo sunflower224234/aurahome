@@ -166,6 +166,7 @@ npm run dev
 ```bash
 # 前端类型检查、生产构建与 Lint
 cd frontend
+npm test
 npm run build
 npm run lint
 

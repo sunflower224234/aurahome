@@ -1,3 +1,4 @@
+import { readTabValue, writeTabValue } from '../utils/tabStorage'
 import type {
   AuthSession,
   CommandResult,
@@ -40,12 +41,11 @@ let unauthorizedHandler: (() => void) | undefined
 
 export function setAuthToken(token: string | null) {
   ++authVersion
-  if (token === null) sessionStorage.removeItem(AUTH_TOKEN_KEY)
-  else sessionStorage.setItem(AUTH_TOKEN_KEY, token)
+  writeTabValue(AUTH_TOKEN_KEY, token)
 }
 
 export function getAuthToken() {
-  return sessionStorage.getItem(AUTH_TOKEN_KEY)
+  return readTabValue(AUTH_TOKEN_KEY)
 }
 
 export function setUnauthorizedHandler(fn: () => void) {
