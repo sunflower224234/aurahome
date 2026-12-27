@@ -5,7 +5,7 @@ import { findFurniturePosition, placementRoom, furnitureBounds, newLayoutId, pla
 import { triggerP3RTransition } from '../utils/p3rMotion'
 import { sceneKeyFor, type SceneKey } from '../utils/sceneShortcuts'
 import { isSoundEnabled, playDoorSound, playDropSound, playRobotStart, playSceneChord, playToggleSound, setSoundEnabled } from '../utils/sound'
-import { CAP_LABELS, formatCapabilityValue } from '../utils/labels'
+import { CAP_LABELS, formatCapabilityValue, RUN_STATUS_LABELS } from '../utils/labels'
 import type {
   CommandResult,
   DeviceProjection,
@@ -742,7 +742,9 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
             const n = finished.actions.filter((a) => a.status === 'success').length
             const manual = finished.actions.filter((a) => a.reason.includes('手动接管'))
             const reason = manual.length ? ` · ${get().devices[manual[0].deviceId]?.name ?? manual[0].deviceId}手动接管` : ''
-            get().pushToast(finished.status === 'success' ? 'success' : 'info', `场景执行成功 ${n}/${finished.actions.length}${reason}`)
+            const tone = finished.status === 'success' ? 'success' : finished.status === 'failed' ? 'error' : 'info'
+            const outcome = RUN_STATUS_LABELS[finished.status] ?? finished.status
+            get().pushToast(tone, `场景执行${outcome} · 完成 ${n}/${finished.actions.length}${reason}`)
           }
           const ids = new Set(get().scenes.map((s) => s.id))
           set({ sceneRuns: sceneRuns.filter((run) => ids.has(run.sceneId)), envSeason: climate.season, envOutdoorTemp: climate.outdoor_temp })
@@ -1044,7 +1046,8 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           lastSceneKey: key,
           timeOfDay: key === 'sleep' ? 'night' : key === 'home' ? 'sunset' : s.timeOfDay,
         }))
-        get().pushToast('info', `已触发「${scene?.name ?? '场景'}」`)
+        const result = run.status === 'skipped' ? '已跳过' : '已触发'
+        get().pushToast('info', `${result}「${scene?.name ?? '场景'}」`)
       } catch (err) {
         if (request === sessionVersion) get().pushToast('error', getErrorMsg(err))
       }
