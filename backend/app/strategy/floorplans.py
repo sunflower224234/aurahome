@@ -101,7 +101,8 @@ def clip_public_walls(data: Row, public_area: BaseGeometry) -> None:
             offset = 0.0
             # Join straight wall runs across room seams, keeping both sets of openings.
             for previous in walls:
-                if previous["end"] != segment["start"] or previous["thickness_cm"] != segment["thickness_cm"]:
+                if (previous["end"] != segment["start"] or previous["thickness_cm"] != segment["thickness_cm"]
+                        or previous.get("kind", "solid") != segment.get("kind", "solid")):
                     continue
                 joined = LineString([xy(previous["start"]), xy(segment["end"])])
                 joint = Point(xy(segment["start"]))
@@ -133,6 +134,10 @@ def snapshot(repo: Repository, plan: Row, *, public_only: bool = False) -> Row:
         for room in rooms for item in repo.list("furniture_instance", room_id=room["id"])
     ]
     geometry = plan["walls_and_openings_json"]
+    geometry = {
+        "walls": [{"kind": "solid", **w} for w in geometry["walls"]],
+        "openings": [{"kind": "swing", **o} for o in geometry["openings"]],
+    }
     data = {key: value for key, value in plan.items() if key not in {"walls_and_openings_json", "dock_pose_json"}}
     data.update(geometry, rooms=[room_payload(room) for room in rooms],
                 furniture=sorted(furniture, key=lambda item: item["id"]), dock=plan["dock_pose_json"])
@@ -141,6 +146,8 @@ def snapshot(repo: Repository, plan: Row, *, public_only: bool = False) -> Row:
         clip_public_walls(data, public_union)
         if data["dock"] and not public_union.covers(Point(xy(data["dock"]))):
             data["dock"] = None
+    from .staging import decorations
+    data["staging"] = decorations(data)
     return data
 
 
@@ -183,6 +190,10 @@ def validate_geometry(repo: Repository, data: Row) -> None:
         start, end = opening["start_offset_cm"], opening["end_offset_cm"]
         if key not in walls or not 0 <= start < end <= lengths[key] + 1e-8:
             invalid("门洞偏移量超出墙段。", openingId=opening["id"])
+        if walls[key].get("kind") == "railing":
+            invalid("阳台护栏不能开门。", openingId=opening["id"])
+        if opening.get("kind") == "sliding" and end - start < 60:
+            invalid("推拉门宽度至少 60 厘米。", openingId=opening["id"])
         intervals[key].append((start, end))
     for key, values in intervals.items():
         values.sort()

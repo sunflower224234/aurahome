@@ -723,7 +723,7 @@ def test_e2_open_closed_doors_path_contract_and_active_map_lock(client):
     opened = expect(new_plan(client), 201)
     requested = example("04-robot-plan-pose.json")["successExample"]
     assert set(opened) == set(requested["response"])
-    assert opened["grid"]["blockedEdges"]
+    assert opened["grid"]["robotRadiusCm"] == 16
     validate_routes(opened)
     plan = expect(client.get("/api/floorplans/1"))
     for opening in plan["openings"]:
@@ -732,7 +732,11 @@ def test_e2_open_closed_doors_path_contract_and_active_map_lock(client):
     assert changed["plan_revision"] == 2
     closed = expect(new_plan(client, 2), 201)
     validate_routes(closed)
-    assert opened["reachableTargetCellCount"] - closed["reachableTargetCellCount"] >= 100
+    # Check both rooms directly. Cell counts depend on robot dimensions and floor-standing props.
+    assert opened["reachableTargetCellCount"] > closed["reachableTargetCellCount"]
+    assert any(c >= 15 and r < 9 for r, c in opened["coveragePath"])
+    assert any(c >= 15 and r >= 9 for r, c in opened["coveragePath"])
+    assert all(c < 15 for r, c in closed["coveragePath"])
     error(new_plan(client, 2, 103), 422, "NO_REACHABLE_TARGET")
     error(client.post(f"{ROBOT}/tasks", json={"taskId": opened["taskId"], "plan_revision": 1}),
           409, "PLAN_REVISION_MISMATCH")

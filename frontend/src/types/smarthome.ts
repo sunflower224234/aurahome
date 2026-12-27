@@ -42,6 +42,7 @@ export interface Point {
 }
 
 export interface Wall {
+  kind?: 'solid' | 'railing'
   id: string
   start: Point
   end: Point
@@ -49,6 +50,7 @@ export interface Wall {
 }
 
 export interface Opening {
+  kind?: 'swing' | 'sliding'
   id: string
   wallId: string
   start_offset_cm: number
@@ -85,6 +87,7 @@ export interface PlacedFurniture {
 }
 
 export interface FloorPlanSnapshot {
+  staging?: Array<{ id: string; kind: 'plant' | 'tv' | 'cabinet'; x: number; y: number; w: number; h: number; rotation: number }>
   smartSetup?: boolean
   id: number
   name: string

@@ -48,12 +48,12 @@ class RobotService:
                 target = next((room for room in data["rooms"] if room["id"] == body.targetRoomId), None)
                 if target is None:
                     raise DemoError(422, "INVALID_GEOMETRY", "目标房间不属于此户型。")
-            paths = make_paths(data, target)
+            paths = make_paths(data, target, robot_id)
             task_id = f"task-{uuid4().hex}"
             result = {"taskId": task_id, "robotId": robot_id, **body.model_dump(), **paths}
             repo.add("robot_task", task_id=task_id, robot_id=robot_id, floor_plan_id=plan["id"],
                      plan_revision=body.plan_revision, target_room_id=body.targetRoomId,
-                     created_at=timestamp(), started_at=None, status="planned", plan=result, track=None)
+                     created_at=timestamp(), started_at=None, status="planned", plan={**result, "sceneCollision": 2}, track=None)
             record_log(repo, category="robot", action="robot_plan", target=robot_id,
                        detail=f"规划清扫任务（{task_id}）。", actor=actor.identity, role=actor.role)
             return {key: value for key, value in result.items() if key not in {"targetCells", "dockTheta"}}
@@ -76,6 +76,8 @@ class RobotService:
             if device["online_status"] == "offline":
                 raise DemoError(409, "DEVICE_OFFLINE", "机器人离线。")
             plan = task["plan"]
+            if plan.get("sceneCollision") != 2:
+                raise DemoError(409, "PLAN_REVISION_MISMATCH", "避障地图已更新，请重新规划。")
             cell = plan["dockCell"]
             initial = device["current_state"]["battery"]
             grid = Grid.from_payload(plan["grid"])
@@ -91,6 +93,8 @@ class RobotService:
                 cell = current_cell(max(prior, key=lambda t: (t["started_at"], t["task_id"])))
             if cell != plan["dockCell"]:
                 # A stopped robot is still at its last pose. Return before starting the new route.
+                if grid.occupancy[cell[0]][cell[1]]:
+                    raise DemoError(409, "ROBOT_STRANDED", "当前位置被障碍占用，请调整户型。")
                 path = grid.astar(tuple(cell), tuple(plan["dockCell"]))
                 if not path or self.telemetry.travel_cost(len(path) - 1) > initial:
                     raise DemoError(409, "ROBOT_STRANDED", "当前位置无法安全回桩，请检查户型与电量。")

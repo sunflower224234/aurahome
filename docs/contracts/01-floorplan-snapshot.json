@@ -6,6 +6,7 @@
     "worldCoordinates": "厘米；平面图左上为原点，x 向右，y 向下。像素、缩放和平移仅用于显示。",
     "rotation": "度；朝右为 0，顺时针增加，归一到 [0, 360)。",
     "furnitureAnchor": "x_cm 和 y_cm 为家具中心，w_cm 和 h_cm 为旋转前的宽和高。",
+    "forms": "墙体 kind 为 solid 或 railing，门洞 kind 为 swing 或 sliding。推拉门打开后靠近墙起点的一半通行，另一半仍有门板。",
     "openingOffsets": "沿所属墙体从 start 朝 end 测量的厘米距离，0 ≤ start_offset_cm < end_offset_cm ≤ 墙长。",
     "grids": "edit_grid_cm 用于编辑吸附，robot_grid_cm 用于导航栅格。",
     "revision": "plan_revision 为每张户型图从 1 起的整数，空间模型每次保存成功递增一次。"
@@ -16,6 +17,7 @@
     "snapshot": "id、plan_revision 为正整数；name 为名称；width_cm、height_cm、edit_grid_cm、robot_grid_cm 为正整数；walls、openings、rooms、furniture 为数组；dock 为充电桩对象或 null。",
     "geometry": "墙体端点为 {x_cm,y_cm}，thickness_cm 为正数；门洞含 wallId、两个开口偏移及 is_open。房间 polygon 至少有三个顶点，按相邻顶点连接，首点不重复。",
     "furniture": "id、roomId 为整数；type_code、name 为字符串；中心、尺寸、转角为数值；blocks_robot 为布尔；deviceId 为只读绑定投影，可为 null。设备绑定走设备接口。",
+    "staging": "服务端计算的落地装饰物，x、y 为中心，w、h 为旋转前的厘米尺寸，rotation 为顺时针角度。保存时重新计算，导航和显示共用。",
     "dock": "包含 id、x_cm、y_cm、rot_deg，归属于当前户型，导航时校验其栅格位。",
     "constraints": "同一户型内墙、门洞、房间及家具各自 ID 唯一；门洞引用本图墙体，同墙门洞区间不重叠；家具引用本图房间；房间内部区域互不重叠，家具与充电桩须处在图幅内。家具单项空间写入及导入同样检查版本并递增版本。",
     "errors": "409 PLAN_REVISION_MISMATCH 需重取快照后重试编辑；409 PLAN_LOCKED 表示机器人任务占用地图；422 INVALID_GEOMETRY 表示几何或归属无效。"
@@ -49,6 +51,7 @@
       "furniture": [
         {"id": 201, "roomId": 101, "type_code": "lamp", "name": "客厅落地灯", "x_cm": 20, "y_cm": 100, "w_cm": 20, "h_cm": 20, "rot_deg": 0, "blocks_robot": true, "deviceId": "dev-lamp-living-01"}
       ],
+      "staging": [],
       "dock": {"id": "dock-01", "x_cm": 20, "y_cm": 20, "rot_deg": 0}
     }
   },

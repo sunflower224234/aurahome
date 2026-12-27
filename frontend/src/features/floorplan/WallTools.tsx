@@ -3,11 +3,11 @@ import { X } from 'lucide-react'
 import type { FloorPlanSnapshot as Plan, Point, Wall, Opening } from '../../types/smarthome'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import { useModal } from '../../utils/useModal'
-import { draw, length, nearest, putDoor, snap } from './wallGeometry'
+import { addBalcony, extendWall, exteriorRun, junctions, reshape, resizeCanvas, draw, length, nearest, putDoor, snap } from './wallGeometry'
 import type { WallDirection } from './furnitureGeometry'
 
 type DrawMode = 'line' | 'divide' | 'outline' | 'door' | 'erase'
-export type WallTool = WallDirection | 'menu' | DrawMode
+export type WallTool = WallDirection | 'extend' | 'balcony' | 'reshape' | 'bend' | 'size' | 'menu' | DrawMode
 const tips = {
   line: '点起点和终点，连接两侧边界自动分房。按住 Alt 可取消网格吸附。',
   divide: '从房间边界开始，依次点拐角，点回边界完成分房。退格撤回上一点。',
@@ -34,7 +34,12 @@ export function WallMenu({ plan, choose }: { plan: Plan; choose: (tool: WallTool
   return <Sheet title="画墙" close={() => choose(null)}>
     <div className="space-y-4 overflow-y-auto p-5 text-[13px]">
       <div className="grid grid-cols-2 gap-3">
-        <button className="glass-btn-primary" onClick={() => choose('line')}>自由画墙</button>
+        <button className="glass-btn-primary" onClick={() => choose('reshape')}>调整户型</button>
+        <button className="glass-btn-secondary" onClick={() => choose('bend')}>增加拐点</button>
+        <button className="glass-btn-secondary" onClick={() => choose('extend')}>向外扩建</button>
+        <button className="glass-btn-secondary" onClick={() => choose('balcony')}>添加阳台</button>
+        <button className="glass-btn-secondary" onClick={() => choose('size')}>画布尺寸</button>
+        <button className="glass-btn-secondary" onClick={() => choose('line')}>自由画墙</button>
         <button className="glass-btn-secondary" onClick={() => choose('divide')}>折线分房</button>
         <button className="glass-btn-secondary" onClick={() => choose('vertical')}>竖隔墙</button>
         <button className="glass-btn-secondary" onClick={() => choose('horizontal')}>横隔墙</button>
@@ -42,7 +47,7 @@ export function WallMenu({ plan, choose }: { plan: Plan; choose: (tool: WallTool
         <button className="glass-btn-secondary" disabled={!plan.walls.some(w => w.id.startsWith('loose-'))}
           onClick={() => choose('erase')}>拆独立墙</button>
       </div>
-      <p>自由画墙支持斜线。折线分房可以围出 L 形房间。横、竖隔墙会自动留门。</p>
+      <p>已有户型可直接拖墙或增加拐点。扩建和添加阳台时会自动放大画布。横、竖隔墙会自动留门。</p>
       <p>重画外墙将替换单间的原有墙体，仅适用于没有家具和门洞的单间。</p>
     </div>
   </Sheet>
@@ -62,9 +67,12 @@ function DoorSheet({ plan, selection, close, apply }: {
       e.preventDefault()
       const values = new FormData(e.currentTarget)
       try {
-        apply(putDoor(plan, wall, Number(values.get('offset')), Number(values.get('width')), values.has('open'), old))
+        apply(putDoor(plan, wall, Number(values.get('offset')), Number(values.get('width')), values.has('open'), old, values.get('kind') === 'sliding' ? 'sliding' : 'swing'))
       } catch (err) { setError((err as Error).message) }
     }}>
+      <label>门的类型<select name="kind" className="glass-field" defaultValue={old?.kind ?? 'swing'}>
+        <option value="swing">平开门</option><option value="sliding">双扇推拉门（打开一半）</option>
+      </select></label>
       <p>墙长 {span.toFixed(1)} cm · 从 ({wall.start.x_cm.toFixed(0)}, {wall.start.y_cm.toFixed(0)}) 沿墙测量</p>
       <div className="grid grid-cols-2 gap-3">
         <label>门洞宽度 (cm)<input className="glass-field" type="number" min="1" step="any" name="width" required defaultValue={width} /></label>
@@ -161,5 +169,171 @@ export function WallGuide({ plan, view, mode, close }: {
       <span className="canvas-capsule text-xs">{tips[mode]} Esc 取消</span>
     </div>
     {selection && <DoorSheet plan={plan} selection={selection} close={close} apply={apply} />}
+  </>
+}
+
+function CanvasSize({ plan, close }: { plan: Plan; close: () => void }) {
+  const [error, setError] = useState('')
+  return <Sheet title="画布尺寸" close={close}>
+    <form className="space-y-4 overflow-y-auto p-5 text-[13px]" onSubmit={e => {
+      e.preventDefault()
+      const fields = new FormData(e.currentTarget)
+      try {
+        const next = resizeCanvas(plan, Number(fields.get('width')), Number(fields.get('height')), fields.has('center'))
+        useSmartHomeStore.getState().addPartition(next)
+        close()
+      } catch (err) { setError((err as Error).message) }
+    }}>
+      <div className="grid grid-cols-2 gap-3">
+        <label>宽度 (cm)<input className="glass-field" type="number" name="width" required min={100} max={5000} defaultValue={plan.width_cm} /></label>
+        <label>高度 (cm)<input className="glass-field" type="number" name="height" required min={100} max={5000} defaultValue={plan.height_cm} /></label>
+      </div>
+      <label className="flex items-center gap-2"><input type="checkbox" name="center" defaultChecked />将原户型放在画布中央</label>
+      <p>扩大画布后，用「调整户型」向外拖墙。房间和家具保持原尺寸。</p>
+      {error && <p role="alert">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <button className="glass-btn-secondary" type="button" onClick={close}>取消</button>
+        <button className="glass-btn-primary" type="submit">应用到草稿</button>
+      </div>
+    </form>
+  </Sheet>
+}
+
+type View = { x: number; y: number; scaleX: number; scaleY: number }
+type Drag = { pointer: number; origin: Point; moving: Point[]; dx: number; dy: number }
+
+export function ShapeEditor({ plan, view, mode, close }: {
+  plan: Plan; view: View; mode: 'reshape' | 'bend' | 'size'; close: () => void
+}) {
+  const [drag, setDrag] = useState<Drag>()
+  const { addPartition, pushToast } = useSmartHomeStore.getState()
+  if (mode === 'size') return <CanvasSize plan={plan} close={close} />
+  const nodes = junctions(plan)
+  const radius = 11 / view.scaleX
+  function locate(e: PointerEvent<SVGSVGElement>) {
+    const rect = e.currentTarget.getBoundingClientRect()
+    return { x_cm: (e.clientX - rect.left - view.x) / view.scaleX, y_cm: (e.clientY - rect.top - view.y) / view.scaleY }
+  }
+  function start(e: PointerEvent<SVGSVGElement>) {
+    if (e.button || drag) return
+    const origin = locate(e)
+    const node = nodes.slice().sort((a, b) => length(a, origin) - length(b, origin))[0]
+    const hit = nearest(plan, origin)
+    if (!hit || hit.gap > radius) return pushToast('info', '请从墙线上开始拖动。')
+    const { wall } = hit
+    const corner = length(node, origin) < radius
+    if (corner && mode === 'bend') return pushToast('info', '请从两个墙角之间拖出新拐点。')
+    const moving = mode === 'bend' ? [hit.point] : corner ? [node] :
+      nodes.filter(p => Math.abs(length(wall.start, p) + length(p, wall.end) - length(wall.start, wall.end)) < 1e-6)
+    e.currentTarget.setPointerCapture(e.pointerId)
+    setDrag({ pointer: e.pointerId, origin, moving, dx: 0, dy: 0 })
+  }
+  function update(e: PointerEvent<SVGSVGElement>, finish: boolean) {
+    if (!drag || drag.pointer !== e.pointerId) return
+    const p = locate(e)
+    const grid = e.altKey ? 1 : plan.edit_grid_cm
+    let dx = Math.round((p.x_cm - drag.origin.x_cm) / grid) * grid
+    let dy = Math.round((p.y_cm - drag.origin.y_cm) / grid) * grid
+    if (drag.moving.length > 1 && !e.shiftKey) {
+      if (drag.moving.every(q => q.x_cm === drag.moving[0].x_cm)) dy = 0
+      if (drag.moving.every(q => q.y_cm === drag.moving[0].y_cm)) dx = 0
+    }
+    if (!finish) return setDrag({ ...drag, dx, dy })
+    setDrag(undefined)
+    if (!dx && !dy) return
+    try {
+      addPartition(reshape(plan, drag.moving, dx, dy))
+    } catch (err) { pushToast('error', (err as Error).message) }
+  }
+
+  const shift = (p: Point) => drag && drag.moving.some(q => length(p, q) < 1e-6)
+    ? { x_cm: p.x_cm + drag.dx, y_cm: p.y_cm + drag.dy } : p
+  const handles = mode === 'bend' && drag ? [...nodes, ...drag.moving] : nodes
+  return <>
+    <svg aria-label="调整户型" className="absolute inset-0 z-3 h-full w-full touch-none cursor-move"
+      onPointerDown={start} onPointerMove={e => update(e, false)} onPointerUp={e => update(e, true)}
+      onPointerCancel={() => setDrag(undefined)} onLostPointerCapture={() => setDrag(undefined)}>
+      <g transform={`translate(${view.x} ${view.y}) scale(${view.scaleX})`} stroke="#00E5FF" fill="none">
+        {drag && plan.walls.map(w => {
+          const points = handles.filter(p => Math.abs(length(w.start, p) + length(p, w.end) - length(w.start, w.end)) < 1e-6)
+            .sort((a, b) => length(w.start, a) - length(w.start, b))
+          if (!points.some(p => shift(p) !== p)) return null
+          return <polyline key={w.id} points={points.map(shift).map(p => p.x_cm + ',' + p.y_cm).join(' ')} strokeWidth={w.thickness_cm} opacity={0.75} />
+        })}
+        {handles.map(shift).map((p, i) => <circle key={i} cx={p.x_cm} cy={p.y_cm} r={6 / view.scaleX} fill="white" strokeWidth={2 / view.scaleX} />)}
+      </g>
+    </svg>
+    <div className="pointer-events-none absolute inset-x-0 bottom-1 z-3 flex justify-center">
+      <span className="canvas-capsule text-xs">{drag ? '横向 ' + drag.dx + ' cm · 纵向 ' + drag.dy + ' cm'
+        : mode === 'bend' ? '从墙线中间拖出一个新拐点' : '拖圆点改墙角，拖墙线平移 · Shift 自由拖动'} · Alt 精调 · Esc 退出</span>
+    </div>
+  </>
+}
+
+export function ExtensionEditor({ plan, view, mode, close }: {
+  plan: Plan; view: View; mode: 'extend' | 'balcony'; close: () => void
+}) {
+  const [run, setRun] = useState<ReturnType<typeof exteriorRun>>()
+  const [hover, setHover] = useState<Wall>()
+  const [error, setError] = useState('')
+  const { addPartition, pushToast } = useSmartHomeStore.getState()
+  const balcony = mode === 'balcony'
+  const title = balcony ? '添加阳台' : '向外扩建'
+  function target(e: PointerEvent<SVGSVGElement>) {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const hit = nearest(plan, { x_cm: (e.clientX - rect.left - view.x) / view.scaleX,
+      y_cm: (e.clientY - rect.top - view.y) / view.scaleY })
+    if (hit && hit.gap <= 14 / view.scaleX) return hit
+  }
+  const maxWidth = run ? Math.floor(run.hi - run.lo + 1e-6) : 0
+  return <>
+    <svg aria-label={title} className="absolute inset-0 z-3 h-full w-full touch-none cursor-crosshair"
+      onPointerMove={e => setHover(target(e)?.wall)} onPointerLeave={() => setHover(undefined)}
+      onPointerDown={e => {
+        if (e.button) return
+        const hit = target(e)
+        if (!hit) return pushToast('info', '请点击外墙。')
+        try {
+          const side = exteriorRun(plan, hit.wall, hit.offset)
+          if (balcony && (side.hi - side.lo < 120 || hit.wall.kind === 'railing'))
+            throw Error('请选择一段至少 120 cm 长的外墙，护栏不能再接阳台。')
+          setError('')
+          setRun(side)
+        } catch (err) { pushToast('error', (err as Error).message) }
+      }}>
+      <g transform={`translate(${view.x} ${view.y}) scale(${view.scaleX})`} stroke="#00E5FF" fill="none">
+        {hover && <line x1={hover.start.x_cm} y1={hover.start.y_cm} x2={hover.end.x_cm} y2={hover.end.y_cm} strokeWidth={12} opacity={0.75} />}
+      </g>
+    </svg>
+    <div className="pointer-events-none absolute inset-x-0 bottom-1 z-3 flex justify-center">
+      <span className="canvas-capsule text-xs">{balcony ? '点击想接阳台的房间外墙' : '点击要向外移动的整面外墙'} · Esc 退出</span>
+    </div>
+    {run && <Sheet title={title} close={close}>
+      <form className="space-y-4 overflow-y-auto p-5 text-[13px]" onSubmit={e => {
+        e.preventDefault()
+        const values = new FormData(e.currentTarget)
+        const depth = Number(values.get('depth'))
+        try {
+          addPartition(balcony ? addBalcony(plan, run, Number(values.get('span')), depth, Number(values.get('doorWidth')))
+            : extendWall(plan, run, depth))
+          close()
+        } catch (err) { setError((err as Error).message) }
+      }}>
+        <p>{run.room.name} · {balcony ? '可用墙长 ' + maxWidth : '整面墙长 ' + run.span.toFixed(0)} cm · 自动扩展画布</p>
+        <div className="grid grid-cols-2 gap-3">
+          <label>{balcony ? '阳台进深' : '外扩距离'} (cm)<input type="number" className="glass-field" name="depth" required min={balcony ? 60 : 1} max={5000} defaultValue={balcony ? 150 : 100} /></label>
+          {balcony && <>
+            <label>阳台宽度 (cm)<input type="number" className="glass-field" name="span" required min={120} max={maxWidth} defaultValue={Math.min(maxWidth, 300)} /></label>
+            <label>推拉门总宽 (cm)<input type="number" className="glass-field" name="doorWidth" required min={100} max={maxWidth - 20} defaultValue={Math.min(180, maxWidth - 20)} /></label>
+          </>}
+        </div>
+        <p>{balcony ? '阳台沿所选墙段居中，自动配三面护栏和双扇推拉门。打开后可通行约一半门宽。' : '整面外墙和相连的隔墙端点会一起移动，家具留在原位。'}</p>
+        {error && <p role="alert">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="glass-btn-secondary" onClick={() => setRun(undefined)}>重选墙面</button>
+          <button type="submit" className="glass-btn-primary">应用到草稿</button>
+        </div>
+      </form>
+    </Sheet>}
   </>
 }

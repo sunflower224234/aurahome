@@ -2,7 +2,7 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from heapq import heappop, heappush
-from math import ceil
+from math import ceil, cos, radians, sin
 
 from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
@@ -13,7 +13,7 @@ from ..data.repository import Row
 from .floorplans import footprint, room_polygon, xy
 
 Cell = tuple[int, int]
-ROBOT_RADIUS = 10
+DEFAULT_RADIUS = 10
 
 
 def center(cell: Cell, size: int) -> tuple[float, float]:
@@ -21,18 +21,60 @@ def center(cell: Cell, size: int) -> tuple[float, float]:
     return (col + 0.5) * size, (row + 0.5) * size
 
 
+def open_leaf(plan: Row, wall: Row, line: LineString, begin: float, end: float) -> LineString:
+    # Local +X runs along the wall. Three.js rotates it toward local -Z around +Y.
+    (x, y), (ex, ey) = line.coords
+    u, v = (ex - x) / line.length, (ey - y) / line.length
+    swing = 1
+    if (x == ex and x in (0, plan["width_cm"])) or (y == ey and y in (0, plan["height_cm"])):
+        swing = -1 if ((plan["width_cm"]/2 - x) * -v + (plan["height_cm"]/2 - y) * u) > 0 else 1
+    elif wall["id"].startswith("outer-"):
+        mid = line.interpolate(0.5, normalized=True)
+        rooms = [room_polygon(room) for room in plan["rooms"]]
+        if (any(r.contains(Point(mid.x - 2*v, mid.y + 2*u)) for r in rooms)
+                and not any(r.contains(Point(mid.x + 2*v, mid.y - 2*u)) for r in rooms)):
+            swing = -1
+    jamb = min(3.8, (end - begin) * 0.14)
+    hinge = line.interpolate(begin + 1.15 * jamb)
+    span, angle = end - begin - 2.3 * jamb, radians(82) * swing
+    return LineString([(hinge.x, hinge.y), (hinge.x + span * (u*cos(angle) + v*sin(angle)),
+                                           hinge.y + span * (v*cos(angle) - u*sin(angle)))])
+
+
 def wall_segments(plan: Row) -> Iterator[tuple[LineString, float]]:
     for wall in plan["walls"]:
         line = LineString([xy(wall["start"]), xy(wall["end"])])
-        cuts = sorted(
-            (item["start_offset_cm"], item["end_offset_cm"])
-            for item in plan["openings"] if item["wallId"] == wall["id"] and item["is_open"]
-        )
+        cuts = sorted((o["start_offset_cm"], o["end_offset_cm"], o.get("kind", "swing")) for o in plan["openings"]
+                      if o["wallId"] == wall["id"] and o["is_open"])
+        half = max(14, wall["thickness_cm"]) / 2
         start = 0.0
-        for end, following in [*cuts, (line.length, line.length)]:
-            if end > start:
-                yield LineString([line.interpolate(start), line.interpolate(end)]), wall["thickness_cm"] / 2
-            start = following
+        for begin, end, kind in cuts:
+            jamb = min(3.8, (end - begin) * 0.14)
+            yield LineString([line.interpolate(start), line.interpolate(begin + jamb)]), half + 0.8
+            if kind == "sliding":
+                # Left panel slides behind the fixed right panel. The second half stays solid.
+                start = (begin + end) / 2
+            else:
+                yield open_leaf(plan, wall, line, begin, end), 3.0
+                start = end - jamb
+        if start < line.length:
+            yield LineString([line.interpolate(start), line.interpolate(line.length)]), half
+
+
+def robot_radius(plan: Row, robot_id: str | None) -> float:
+    return max((max(f["w_cm"], f["h_cm"]) / 2 for f in plan["furniture"]
+                if f["type_code"] == "robot" and (not robot_id or f.get("deviceId") == robot_id)),
+               default=DEFAULT_RADIUS)
+
+
+def decor_body(item: Row):
+    x, y = item["x"], item["y"]
+    if item["kind"] == "plant":
+        return Point(x, y).buffer(14)
+    w, h = item["w"]/2, item["h"]/2
+    if item["rotation"]:
+        w, h = h, w
+    return box(x-w, y-h, x+w, y+h).buffer(1)
 
 
 @dataclass
@@ -89,15 +131,16 @@ class Grid:
                     heappush(frontier, (new_cost + heuristic, new_cost, adjacent))
         return None
 
-    def payload(self, size: int) -> Row:
+    def payload(self, size: int, radius: float) -> Row:
         return {
             "rows": len(self.occupancy), "cols": len(self.occupancy[0]), "cellSizeCm": size,
-            "robotRadiusCm": ROBOT_RADIUS, "occupancy": self.occupancy,
+            "robotRadiusCm": radius, "occupancy": self.occupancy,
             "blockedEdges": [{"from": list(first), "to": list(second)} for first, second in sorted(self.blocked_edges)],
         }
 
 
-def rasterize(plan: Row) -> tuple[Grid, Cell]:
+def rasterize(plan: Row, robot_id: str | None = None) -> tuple[Grid, Cell]:
+    radius = robot_radius(plan, robot_id)
     size, width, height = plan["robot_grid_cm"], plan["width_cm"], plan["height_cm"]
     rows, cols = ceil(height / size), ceil(width / size)
     if rows * cols > 40_000:
@@ -106,21 +149,22 @@ def rasterize(plan: Row) -> tuple[Grid, Cell]:
     if dock is None:
         raise DemoError(422, "INVALID_DOCK", "请在户型上放置充电桩。")
     obstacles = prep(unary_union([
-        *[segment.buffer(half_width + ROBOT_RADIUS, quad_segs=16) for segment, half_width in wall_segments(plan)],
-        *[footprint(item).buffer(ROBOT_RADIUS, quad_segs=16) for item in plan["furniture"] if item["blocks_robot"]],
+        *[segment.buffer(half_width + radius, quad_segs=16) for segment, half_width in wall_segments(plan)],
+        *[decor_body(item).buffer(radius, quad_segs=16) for item in plan.get("staging", [])],
+        *[footprint(item).buffer(radius, quad_segs=16) for item in plan["furniture"] if item["blocks_robot"]],
     ]))
-    safe = box(ROBOT_RADIUS, ROBOT_RADIUS, width - ROBOT_RADIUS, height - ROBOT_RADIUS)
+    safe = box(radius, radius, width - radius, height - radius)
 
     # Shared room edges are traversable unless a physical wall blocks them.
     rooms = plan.get("rooms", [])
     if rooms:
         area = unary_union([room_polygon(room) for room in rooms])
-        safe = safe.intersection(area.buffer(-ROBOT_RADIUS))
+        safe = safe.intersection(area.buffer(-radius))
     walkable = prep(safe)
 
     def open_point(cell: Cell) -> bool:
         point = Point(center(cell, size))
-        return (width >= 2 * ROBOT_RADIUS and height >= 2 * ROBOT_RADIUS
+        return (width >= 2 * radius and height >= 2 * radius
                 and walkable.covers(point) and not obstacles.intersects(point))
 
     grid = Grid([[int(not open_point((row, col))) for col in range(cols)] for row in range(rows)])
@@ -144,8 +188,8 @@ def rasterize(plan: Row) -> tuple[Grid, Cell]:
     return grid, cell
 
 
-def make_paths(plan: Row, target_room: Row | None) -> Row:
-    grid, dock = rasterize(plan)
+def make_paths(plan: Row, target_room: Row | None, robot_id: str | None = None) -> Row:
+    grid, dock = rasterize(plan, robot_id)
     reachable = grid.connected(dock)
     target = reachable
     size = plan["robot_grid_cm"]
@@ -164,7 +208,7 @@ def make_paths(plan: Row, target_room: Row | None) -> Row:
         route.extend(connector[1:])
         visited.update(connector)
     return {
-        "grid": grid.payload(size), "dockCell": list(dock),
+        "grid": grid.payload(size, robot_radius(plan, robot_id)), "dockCell": list(dock),
         "coveragePath": [list(cell) for cell in route],
         "returnPath": [list(cell) for cell in grid.astar(route[-1], dock)],
         "reachableTargetCellCount": len(target), "targetCells": [list(cell) for cell in sorted(target)],

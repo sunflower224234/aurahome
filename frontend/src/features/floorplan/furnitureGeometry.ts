@@ -35,13 +35,33 @@ export function designWindows(wall: Wall, plan: FloorPlanSnapshot, length: numbe
   const exterior = vertical
     ? start.x_cm === 0 || start.x_cm === plan.width_cm
     : start.y_cm === end.y_cm && (start.y_cm === 0 || start.y_cm === plan.height_cm)
-  if (!exterior || length < 145) return []
+  if (wall.kind === 'railing' || !exterior || length < 145) return []
   const farSide = vertical ? start.x_cm > 0 : start.y_cm > 0
   const centers = vertical && farSide ? [0.275, 0.744] : [farSide ? 0.63 : 0.27]
   const width = Math.min(vertical ? 145 : 214, length * (vertical ? 0.24 : 0.26))
-  return centers
-    .map((fraction) => ({ start: length * fraction - width / 2, end: length * fraction + width / 2 }))
-    .filter((window) => !doors.some((door) => window.start - 14 < door.end && window.end + 14 > door.start))
+  // Keep a clear span around the full AC case. Shift procedural windows to the nearest
+  // available wall space instead of allowing them to cut through an existing appliance.
+  const reserved = [...doors]
+  for (const item of plan.furniture) {
+    if (item.type_code !== 'ac') continue
+    const dx = item.x_cm - start.x_cm, dy = item.y_cm - start.y_cm
+    if (Math.abs(vertical ? dx : dy) > 80) continue
+    const along = (dx * (end.x_cm - start.x_cm) + dy * (end.y_cm - start.y_cm)) / length
+    reserved.push({ start: along - item.w_cm / 2, end: along + item.w_cm / 2 })
+  }
+  const windows: WallSpan[] = []
+  for (const fraction of centers) {
+    const ideal = length * fraction - width / 2
+    const candidates = [ideal, ...reserved.flatMap(r => [r.start - width - 14, r.end + 14])]
+    const x = candidates.filter(x => x >= 8 && x + width <= length - 8 &&
+      reserved.every(r => x + width + 14 <= r.start + 1e-6 || x - 14 >= r.end - 1e-6))
+      .sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal))[0]
+    if (x === undefined) continue
+    const window = { start: x, end: x + width }
+    windows.push(window)
+    reserved.push(window)
+  }
+  return windows
 }
 
 export function snapCoordinate(position: number, grid: number, halfSize: number, length: number): number {
@@ -83,7 +103,7 @@ export function segmentIntersectsBounds(a: Point, b: Point, { left, right, top, 
   return Math.max(y1, y2) > top && Math.min(y1, y2) < bottom
 }
 
-function hitsWall(walls: Wall[], box: Bounds) {
+export function hitsWall(walls: Wall[], box: Bounds) {
   return walls.some(({ start, end, thickness_cm }) => {
     const pad = thickness_cm / 2
     return segmentIntersectsBounds(start, end, {
@@ -284,4 +304,20 @@ export function partitions(plan: FloorPlanSnapshot) {
     }
     return [{ id: wall.id, left, right, split, hasDoor: Boolean(door), offset: door ? door.start_offset_cm + half : (b - a) / 2, merged, move }]
   })
+}
+
+// Saved scenes use the exact fixtures used by navigation. Suppress stale decorations during edits.
+export function sceneDecor(plan: FloorPlanSnapshot, occupied: Bounds[]) {
+  const consoles = []
+  let plant: Bounds | undefined
+  for (const item of plan.staging ?? []) {
+    const { x, y, w, h, rotation } = item
+    const bounds = furnitureBounds({ x_cm: x, y_cm: y, w_cm: w, h_cm: h, rot_deg: rotation })
+    if (!findFurnitureRoom(plan.rooms, bounds) || hitsWall(plan.walls, bounds)
+      || occupied.some(other => boundsOverlap(other, bounds))) continue
+    occupied.push(bounds)
+    if (item.kind === 'plant') plant = bounds
+    else consoles.push(item)
+  }
+  return { plant, decorativeConsoles: consoles }
 }

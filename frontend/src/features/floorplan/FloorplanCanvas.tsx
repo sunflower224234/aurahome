@@ -7,9 +7,9 @@ import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { DeviceProjection, FloorPlanSnapshot, Opening, PlacedFurniture, TimeOfDay, Wall } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
 import { useNow } from '../../utils/useNow'
-import { newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from './furnitureGeometry'
+import { sceneDecor, newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from './furnitureGeometry'
 import type { Bounds, WallDirection } from './furnitureGeometry'
-import { WallGuide, WallMenu, type WallTool } from './WallTools'
+import { ExtensionEditor, ShapeEditor, WallGuide, WallMenu, type WallTool } from './WallTools'
 import { BlueprintAnnotations, Door, Floors, Walls } from './Architecture'
 import { AirflowLayer, CleaningOverlay, LampGlows } from './CanvasEffects'
 import { ConsoleArt, FurnitureArt, PlantArt, VacuumArt } from './FurnitureArt'
@@ -474,9 +474,9 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
         <div className={CAPSULE + ' edit-tools'} role="group" aria-label="布置工具">
           {stagePhase === '2d' && <>
             <button type="button" className={TOOL} disabled={editLocked}
-              aria-pressed={!!partition && partition !== 'door'} title="自由画墙、折线分房、横竖隔墙与外墙"
+              aria-pressed={!!partition && partition !== 'door'} title="调整户型、向外扩建、添加阳台与画墙"
               onClick={() => setPartition(partition && partition !== 'door' ? null : 'menu')}>
-              {partition && partition !== 'door' ? '取消画墙' : '画墙'}
+              {partition === 'reshape' || partition === 'bend' ? '完成调整' : partition && partition !== 'door' ? '取消画墙' : '画墙'}
             </button>
             <button type="button" className={TOOL} disabled={editLocked}
               aria-pressed={partition === 'door'} title="选择墙段开门，或点击已有门洞调整宽度和位置"
@@ -584,9 +584,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   if (plan.dock) occupied.push(dockClearance(plan.dock))
   for (const { x, y } of openings) occupied.push({ left: x - 27, right: x + 27, top: y - 14, bottom: y + 14 })
 
-  const livingRoom = plan.rooms.find((room) => room.name.includes('客厅'))
-  const plant = livingRoom && findRoomLabelBounds(livingRoom, 47, 47, occupied)
-  if (plant) occupied.push(plant)
+  const { plant, decorativeConsoles } = sceneDecor(plan, occupied)
   const poweredFixtures = footprints.flatMap(({ item }) => {
     if (item.type_code !== 'ac' && item.type_code !== 'lamp') return []
     const state = item.deviceId ? devices[item.deviceId]?.current_state : undefined
@@ -605,20 +603,6 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
     occupied.push(box)
     return [{ room, readings, box }]
   })
-
-  const decorativeConsoles = plan.width_cm < 900 || plan.height_cm < 600
-    ? []
-    : [
-        { id: 'dec-living-tv', x: 185, y: 650, w: 150, h: 30, rotation: 0 },
-        { id: 'dec-bed-wardrobe', x: 630, y: 294, w: 96, h: 28, rotation: 90 },
-        { id: 'dec-study-shelf', x: 630, y: 620, w: 86, h: 28, rotation: 90 },
-      ].filter((c) => {
-        const hw = c.rotation === 90 ? c.h / 2 : c.w / 2
-        const hh = c.rotation === 90 ? c.w / 2 : c.h / 2
-        const box = { left: c.x - hw - 6, right: c.x + hw + 6, top: c.y - hh - 6, bottom: c.y + hh + 6 }
-        if (box.right > width - 8 || box.bottom > height - 8) return false
-        return !footprints.some((f) => boundsOverlap(box, f.box))
-      })
 
   const placeLabel = (w: number, h: number, candidates: Array<[number, number]>) => {
     for (const [x, y] of candidates) {
@@ -853,6 +837,10 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
           </Stage>
           {editing && !editLocked && partition && (
             partition === 'menu' ? <WallMenu plan={plan} choose={setPartition} />
+              : partition === 'extend' || partition === 'balcony'
+                ? <ExtensionEditor plan={plan} view={view} mode={partition} close={() => setPartition(null)} />
+              : partition === 'reshape' || partition === 'bend' || partition === 'size'
+                ? <ShapeEditor key={plan.id + partition} plan={plan} view={view} mode={partition} close={() => setPartition(null)} />
               : partition === 'vertical' || partition === 'horizontal'
                 ? <PartitionGuide plan={plan} view={view} direction={partition} onDone={() => setPartition(null)} />
                 : <WallGuide key={plan.id + partition + draftHistory.length} plan={plan} view={view} mode={partition} close={() => setPartition(null)} />

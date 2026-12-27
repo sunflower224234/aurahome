@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import type { FloorPlanSnapshot, TimeOfDay } from '../../types/smarthome'
 import { cmToWorld, designWindows, visibleBounds } from './sceneHelpers'
-import { boundsOverlap, dockClearance, findRoomLabelBounds, furnitureBounds } from '../floorplan/furnitureGeometry'
+import { sceneDecor, dockClearance, findRoomLabelBounds, furnitureBounds } from '../floorplan/furnitureGeometry'
 
 export interface BlueprintTheme {
   paper: string
@@ -91,8 +91,6 @@ function drawDraftedFurniture(
   cm2x: (x: number) => number,
   cm2y: (y: number) => number,
   pxPerCm: number,
-  boundsWidthCm: number,
-  boundsHeightCm: number,
 ) {
   const whiteShade = '#dce8fb'
   const footprints = plan.furniture.map((item) => ({ item, box: furnitureBounds(item) }))
@@ -108,21 +106,7 @@ function drawDraftedFurniture(
     occupied.push({ left: ox - 27, right: ox + 27, top: oy - 14, bottom: oy + 14 })
   }
 
-  // Match Konva 2D decorative white-model consoles
-  const decorativeConsoles = plan.width_cm < 900 || plan.height_cm < 600
-    ? []
-    : [
-        { x: 185, y: 650, w: 150, h: 30, rotation: 0 },
-        { x: 630, y: 294, w: 96, h: 28, rotation: 90 },
-        { x: 630, y: 620, w: 86, h: 28, rotation: 90 },
-      ].filter((c) => {
-        const hw = c.rotation === 90 ? c.h / 2 : c.w / 2
-        const hh = c.rotation === 90 ? c.w / 2 : c.h / 2
-        const box = { left: c.x - hw - 6, right: c.x + hw + 6, top: c.y - hh - 6, bottom: c.y + hh + 6 }
-        if (box.right > boundsWidthCm - 8 || box.bottom > boundsHeightCm - 8) return false
-        return !footprints.some((f) => boundsOverlap(box, f.box))
-      })
-
+  const { plant, decorativeConsoles } = sceneDecor(plan, occupied)
   for (const c of decorativeConsoles) {
     const cw = c.w * pxPerCm
     const ch = c.h * pxPerCm
@@ -148,10 +132,7 @@ function drawDraftedFurniture(
   }
 
   // Match Konva 2D white-model potted plant in living room
-  const livingRoom = plan.rooms.find((r) => r.name.includes('客厅'))
-  const plant = livingRoom && findRoomLabelBounds(livingRoom, 47, 47, occupied)
   if (plant) {
-    occupied.push(plant)
     const px = cm2x((plant.left + plant.right) / 2)
     const py = cm2y((plant.top + plant.bottom) / 2)
     const pr = 18 * pxPerCm
@@ -587,7 +568,7 @@ function drawBlueprintCanvas(
   }
 
   // 5. Crisp White-Model furniture, consoles, plant & dock (1:1 twin of Konva 2D!)
-  const occupied = drawDraftedFurniture(ctx, plan, theme, cm2x, cm2y, pxPerCm, bounds.right - bounds.left, bounds.bottom - bounds.top)
+  const occupied = drawDraftedFurniture(ctx, plan, theme, cm2x, cm2y, pxPerCm)
 
   // 5b. Room labels placed using the exact same collision-free solver as Konva 2D
   for (const room of plan.rooms) {
@@ -646,7 +627,19 @@ function drawBlueprintCanvas(
       cursor = gap.end
       const gx = gap.start * pxPerCm
       const gw = (gap.end - gap.start) * pxPerCm
-      if (gap.opening) {
+      if (gap.opening?.kind === 'sliding') {
+        ctx.save()
+        ctx.strokeStyle = theme.accent
+        ctx.lineWidth = 2.4
+        const x = gap.opening.is_open ? gx + gw / 2 : gx
+        ctx.beginPath()
+        ctx.moveTo(gx + gw / 2, 3 * pxPerCm)
+        ctx.lineTo(gx + gw, 3 * pxPerCm)
+        ctx.moveTo(x, -3 * pxPerCm)
+        ctx.lineTo(x + gw / 2, -3 * pxPerCm)
+        ctx.stroke()
+        ctx.restore()
+      } else if (gap.opening) {
         ctx.save()
         ctx.strokeStyle = theme.doorArc
         ctx.lineWidth = 1.6

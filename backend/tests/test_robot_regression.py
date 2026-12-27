@@ -57,7 +57,8 @@ def test_placement_and_save_are_atomic(client):
 
 @pytest.mark.parametrize("long", [False, True])
 def test_full_coverage_with_recharging(long):
-    demo = create_app("sqlite://", low_battery=20).state.demo
+    # The larger chassis leaves fewer targets in the demo. Still exercise multiple charge cycles.
+    demo = create_app("sqlite://", low_battery=20 if long else 60).state.demo
     demo.store.initialize()
     try:
         demo.initialize()

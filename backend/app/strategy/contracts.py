@@ -28,6 +28,7 @@ class Point(Input):
 
 
 class Wall(Input):
+    kind: Literal["solid", "railing"] = "solid"
     id: Key
     start: Point
     end: Point
@@ -35,6 +36,7 @@ class Wall(Input):
 
 
 class Opening(Input):
+    kind: Literal["swing", "sliding"] = "swing"
     id: Key
     wallId: Key
     start_offset_cm: Annotated[float, Field(ge=0)]
@@ -78,6 +80,8 @@ class PlacedFurniture(Furniture):
 
 
 class FloorplanCreate(Input):
+    # Server-generated scene objects may round-trip on create/save but are always recomputed.
+    staging: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=201, exclude=True)
     name: Name
     width_cm: PlanSize
     height_cm: PlanSize
