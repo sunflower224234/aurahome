@@ -38,3 +38,27 @@ test('scene completion reports the real outcome, including skipped and partially
     if (status === 'skipped') assert.match(message, /lamp手动接管/)
   }
 })
+
+test('slow background refreshes finish while explicit refreshes supersede stale results', async (t) => {
+  const pending = []
+  t.mock.method(api, 'getSceneRuns', () => new Promise((resolve) => pending.push(resolve)))
+  const refresh = store.getState().refreshLogsAndRuns
+  const first = refresh(true)
+  await new Promise(setImmediate)
+  const tick = refresh(true)
+  await new Promise(setImmediate)
+  assert.equal(pending.length, 1)
+  pending.shift()([{ sceneId: 1, runId: 'first' }])
+  await Promise.all([first, tick])
+  assert.equal(store.getState().sceneRuns[0].runId, 'first')
+
+  const slow = refresh(true)
+  await new Promise(setImmediate)
+  const manual = refresh()
+  await new Promise(setImmediate)
+  pending.pop()([{ sceneId: 1, runId: 'manual' }])
+  await manual
+  pending.shift()([{ sceneId: 1, runId: 'stale' }])
+  await slow
+  assert.equal(store.getState().sceneRuns[0].runId, 'manual')
+})

@@ -111,7 +111,7 @@ interface SmartHomeState {
   selectItem: (furnitureId: number | null, deviceId: string | null) => void
 
   bootstrap: () => Promise<void>
-  refreshLogsAndRuns: () => Promise<void>
+  refreshLogsAndRuns: (background?: boolean) => Promise<void>
   loadStateLogs: (deviceId: string) => Promise<void>
 
   // Floorplan editing (Link B)
@@ -274,6 +274,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
   let sessionVersion = 0
   let logRequest = 0
   let panelRequest = 0
+  let pendingPanel: number | null = null
   let historyRequest = 0
   let stalePlan = false
   const pending = new Map<string, 'sending' | 'accepted'>()
@@ -293,6 +294,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
   const resetWorkspace = () => {
     ++sessionVersion
+    ++panelRequest
     stalePlan = false
     pending.clear()
     retireSocket()
@@ -704,7 +706,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           if (!pollTimer) {
             pollTimer = window.setInterval(() => {
               if (get().role !== 'guest' && (get().rightTab === 'scenes' || get().rightTab === 'env')) {
-                void get().refreshLogsAndRuns()
+                void get().refreshLogsAndRuns(true)
               }
             }, 2500)
           }
@@ -725,11 +727,14 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       void get().refreshLogsAndRuns()
     },
 
-    refreshLogsAndRuns: async () => {
+    refreshLogsAndRuns: async (background = false) => {
       if (get().authStatus !== 'authenticated' || get().authLoading || get().role === 'guest') return
       const { rightTab } = get()
       if (rightTab !== 'scenes' && rightTab !== 'env') return
+      // A timer tick must not invalidate a slow response. User actions still take priority.
+      if (background && pendingPanel === panelRequest) return
       const request = ++panelRequest
+      pendingPanel = request
       const session = sessionVersion
       try {
         if (rightTab === 'scenes') {
@@ -762,6 +767,8 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         }
       } catch (err) {
         if (session === sessionVersion && request === panelRequest) console.error('面板刷新失败', err)
+      } finally {
+        if (request === pendingPanel) pendingPanel = null
       }
     },
 
