@@ -9,6 +9,7 @@ import { ENUM_LABELS } from '../../utils/labels'
 import { useNow } from '../../utils/useNow'
 import { newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from './furnitureGeometry'
 import type { Bounds, WallDirection } from './furnitureGeometry'
+import { WallGuide, WallMenu, type WallTool } from './WallTools'
 import { BlueprintAnnotations, Door, Floors, Walls } from './Architecture'
 import { AirflowLayer, CleaningOverlay, LampGlows } from './CanvasEffects'
 import { ConsoleArt, FurnitureArt, PlantArt, VacuumArt } from './FurnitureArt'
@@ -167,7 +168,7 @@ function PartitionGuide({ plan, view, direction, onDone }: {
           return
         }
         const { start, end, rooms, furniture, start_offset_cm, end_offset_cm } = split
-        const id = newLayoutId()
+        const id = 'partition-' + newLayoutId()
         addPartition({
           ...plan, rooms, furniture,
           walls: [...plan.walls, { id, start, end, thickness_cm: 10 }],
@@ -239,7 +240,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   const show2DLayer = stagePhase === '2d' || stagePhase === 'to-2d' || (stagePhase === 'to-3d' && handoffState === 'in')
   const show2DVisible = stagePhase === '2d' || handoffState !== 'none'
   const [size, setSize] = useState({ width: 760, height: 540 })
-  const [partition, setPartition] = useState<WallDirection | null>(null)
+  const [partition, setPartition] = useState<WallTool | null>(null)
   const [zoom, setZoom] = useState(1)
   const [hoveredOpening, setHoveredOpening] = useState<string | null>(null)
   const [hoveredFurnitureId, setHoveredFurnitureId] = useState<number | null>(null)
@@ -334,7 +335,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
       if (event.defaultPrevented || event.altKey || planSaving || document.querySelector('dialog[open]')) return
       if (event.target instanceof HTMLElement && (event.target.closest('input, textarea, select') || event.target.isContentEditable)) return
       const key = event.key.toLowerCase()
-      if (key === 'escape') setPartition(null)
+      if (key === 'escape' || ((event.ctrlKey || event.metaKey) && ['z', 'y', 's'].includes(key))) setPartition(null)
       if ((event.ctrlKey || event.metaKey) && ['z', 'y', 's'].includes(key)) {
         event.preventDefault()
         if (key === 's') void saveDraftFloorplan()
@@ -471,13 +472,18 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
       </div>
       {editing && (
         <div className={CAPSULE + ' edit-tools'} role="group" aria-label="布置工具">
-          {stagePhase === '2d' && (['vertical', 'horizontal'] as const).map((dir) => (
-            <button key={dir} type="button" className={TOOL} disabled={editLocked}
-              aria-pressed={partition === dir} title="移动鼠标预览，点选门的位置，Esc 取消"
-              onClick={() => setPartition(partition === dir ? null : dir)}>
-              {partition === dir ? '取消画墙' : dir === 'vertical' ? '竖隔墙' : '横隔墙'}
+          {stagePhase === '2d' && <>
+            <button type="button" className={TOOL} disabled={editLocked}
+              aria-pressed={!!partition && partition !== 'door'} title="自由画墙、折线分房、横竖隔墙与外墙"
+              onClick={() => setPartition(partition && partition !== 'door' ? null : 'menu')}>
+              {partition && partition !== 'door' ? '取消画墙' : '画墙'}
             </button>
-          ))}
+            <button type="button" className={TOOL} disabled={editLocked}
+              aria-pressed={partition === 'door'} title="选择墙段开门，或点击已有门洞调整宽度和位置"
+              onClick={() => setPartition(partition === 'door' ? null : 'door')}>
+              {partition === 'door' ? '取消开门' : '开门洞'}
+            </button>
+          </>}
           <button type="button" className={TOOL} disabled={!draftHistory.length || editLocked} onClick={undoDraft} title="Ctrl+Z"><Undo2 size={14} aria-hidden="true" /> 撤销</button>
           <button type="button" className={TOOL} disabled={!redoHistory.length || editLocked} onClick={redoDraft} title="Ctrl+Y">重做</button>
           <button type="button" className={TOOL} disabled={!selectedFurniture || editLocked} onClick={() => rotateFurniture(selectedFurniture!.id)} title="R"><RotateCw size={14} aria-hidden="true" /> 旋转</button>
@@ -846,7 +852,10 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
             </Layer>
           </Stage>
           {editing && !editLocked && partition && (
-            <PartitionGuide plan={plan} view={view} direction={partition} onDone={() => setPartition(null)} />
+            partition === 'menu' ? <WallMenu plan={plan} choose={setPartition} />
+              : partition === 'vertical' || partition === 'horizontal'
+                ? <PartitionGuide plan={plan} view={view} direction={partition} onDone={() => setPartition(null)} />
+                : <WallGuide key={plan.id + partition + draftHistory.length} plan={plan} view={view} mode={partition} close={() => setPartition(null)} />
           )}
           </div>
           )}

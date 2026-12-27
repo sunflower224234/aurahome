@@ -134,7 +134,8 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
             </select>
             <div key={wall.id} className="grid grid-cols-2 gap-3">
               <label>隔墙坐标 (cm)<input className="glass-field" type="number" name="split" required defaultValue={wall.split} /></label>
-              <label>门中心距墙起点 (cm)<input className="glass-field" type="number" name="offset" required defaultValue={wall.offset} /></label>
+              {wall.hasDoor ? <label>门中心距墙起点 (cm)<input className="glass-field" type="number" name="offset" step="any" required defaultValue={wall.offset} /></label>
+                : <input type="hidden" name="offset" value={wall.offset} />}
             </div>
             {linked && <p>「{wall.right.name}」仍关联传感器、规则或独立设备。可以移动隔墙，暂不能合并。</p>}
             <button type="button" disabled={linked} className="glass-btn-secondary" onClick={() => {

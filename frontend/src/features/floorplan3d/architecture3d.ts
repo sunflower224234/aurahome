@@ -48,7 +48,7 @@ function outwardNormal(wall: Wall, plan: FloorPlanSnapshot, guest: boolean) {
     if (a.y_cm === 0) return new THREE.Vector2(0, -1)
     if (a.y_cm === plan.height_cm) return new THREE.Vector2(0, 1)
   }
-  if (!guest) return null
+  if (!guest && !wall.id.startsWith('outer-')) return null
 
   // A shared partition can become an exposed edge in the public-room snapshot.
   const normal = new THREE.Vector2(a.y_cm - b.y_cm, b.x_cm - a.x_cm).normalize()

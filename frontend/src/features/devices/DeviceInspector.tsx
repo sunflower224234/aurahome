@@ -155,7 +155,7 @@ export function DeviceInspector() {
         {mode === 'edit' ? <>
           <strong className="text-(--accent-primary)">{plan?.smartSetup ? '全屋感知与联动待保存' : '开始布置新家'}</strong>
           <div className="space-y-2 text-left text-xs leading-relaxed">
-            <p>1 · 在 2D 蓝图中画隔墙，点击确定门的位置。</p>
+            <p>1 · 在 2D 蓝图中画墙，再点墙段开门洞。</p>
             <p>2 · 在下方选择目标房间，拖入家具或使用智能布置。</p>
             <p>3 · 选中物品调整位置，保存后即可控制设备。</p>
           </div>

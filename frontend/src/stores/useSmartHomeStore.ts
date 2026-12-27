@@ -751,7 +751,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         const box = furnitureBounds(next)
         const position = findFurniturePosition(
           original, draftPlan.furniture.filter((item) => item.id !== id),
-          box.right - box.left, box.bottom - box.top, draftPlan.dock, draftPlan.edit_grid_cm, current,
+          box.right - box.left, box.bottom - box.top, draftPlan.dock, draftPlan.edit_grid_cm, current, draftPlan.walls,
         )
         if (position) {
           Object.assign(next, position)
