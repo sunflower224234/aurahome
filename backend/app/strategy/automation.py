@@ -286,14 +286,14 @@ class AutomationService:
                        actor=actor.identity, role=actor.role, status=run["status"])
             return run_payload(run)
 
-    def runs(self, role: str, run_id: str | None = None) -> Row | list[Row]:
+    def runs(self, role: str, run_id: str | None = None, *, scene_ids: list[int] | None = None,
+             limit: int | None = None) -> Row | list[Row]:
         if role == "guest":
             denied()
         with self.store.transaction() as repo:
             if run_id is not None:
                 return run_payload(require(repo, "scene_run", run_id))
-            return [run_payload(run) for run in sorted(repo.list("scene_run"),
-                                                       key=lambda run: run["started_at"], reverse=True)]
+            return [run_payload(run) for run in repo.recent_runs(scene_ids, limit)]
 
     @staticmethod
     def active_scenes(repo: Repository) -> list[tuple[Row, Row]]:

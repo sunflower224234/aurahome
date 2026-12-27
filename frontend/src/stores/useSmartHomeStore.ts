@@ -732,14 +732,15 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       const session = sessionVersion
       try {
         if (rightTab === 'scenes') {
-          const [sceneRuns, climate] = await Promise.all([api.getSceneRuns(), api.getEnvLatest()])
+          const sceneIds = get().scenes.map((scene) => scene.id)
+          const [sceneRuns, climate] = await Promise.all([api.getSceneRuns(sceneIds), api.getEnvLatest()])
           if (session !== sessionVersion || request !== panelRequest) return
           const latest = get().sceneRuns[0]
           const finished = latest?.status === 'running' && sceneRuns.find((r) => r.runId === latest.runId && r.status !== 'running')
           if (finished) {
             const n = finished.actions.filter((a) => a.status === 'success').length
             const manual = finished.actions.filter((a) => a.reason.includes('手动接管'))
-            const reason = manual.length ? ` · ${get().devices[manual[0].deviceId].name}手动接管` : ''
+            const reason = manual.length ? ` · ${get().devices[manual[0].deviceId]?.name ?? manual[0].deviceId}手动接管` : ''
             get().pushToast(finished.status === 'success' ? 'success' : 'info', `场景执行成功 ${n}/${finished.actions.length}${reason}`)
           }
           const ids = new Set(get().scenes.map((s) => s.id))

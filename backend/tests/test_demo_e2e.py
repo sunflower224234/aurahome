@@ -1090,3 +1090,18 @@ def test_env_log_filter_precedes_limit_and_accepts_multiple_rules(client):
     assert client.get(path + "&ruleId=0").status_code == 422
     login(client, "guest")
     error(client.get(path + "&ruleId=4&ruleId=5"), 403, "FORBIDDEN")
+
+
+def test_scene_history_filters_before_limit_and_keeps_legacy_listing(client):
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for i, scene in enumerate([1, 2, 1, 3, 3]):
+            repo.add("scene_run", run_id=f"history-{i}", scene_id=scene, revision=1,
+                     status="success", started_at=f"2026-01-01T00:00:0{i}Z", inputs={}, progress=[])
+    url = "/api/scene-runs"
+    assert len(expect(client.get(url))) == 5
+    page = expect(client.get(url + "?sceneId=1&sceneId=2&limit=2"))
+    assert [row["runId"] for row in page] == ["history-2", "history-1"]
+    assert expect(client.get(url + "/history-0"))["sceneId"] == 1
+    assert client.get(url + "?limit=0").status_code == 422
+    login(client, "guest")
+    error(client.get(url + "?sceneId=1&limit=1"), 403, "FORBIDDEN")

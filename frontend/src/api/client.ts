@@ -76,6 +76,19 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return res.json() as Promise<T>
 }
 
+// Keep requests small even for a large set of rules. Select the newest rows across batches.
+async function recentHistory<T>(
+  path: string, key: 'ruleId' | 'sceneId', ids: number[], limit: number, newest: (a: T, b: T) => number,
+): Promise<T[]> {
+  const batches: Promise<T[]>[] = []
+  for (let start = 0; start < ids.length; start += 100) {
+    const params = new URLSearchParams({ limit: String(limit) })
+    for (const id of ids.slice(start, start + 100)) params.append(key, String(id))
+    batches.push(request<T[]>(`${path}?${params}`))
+  }
+  return (await Promise.all(batches)).flat().sort(newest).slice(0, limit)
+}
+
 export const api = {
   me: () => request<Omit<AuthSession, 'token'> & { authenticated: true }>('/api/auth/me'),
   login: (username: string, password: string) =>
@@ -150,7 +163,8 @@ export const api = {
   getScenes: () => request<RuleItem[]>('/api/scenes'),
   runScene: (sceneId: number) =>
     request<SceneRun>(`/api/scenes/${sceneId}/runs`, { method: 'POST' }),
-  getSceneRuns: () => request<SceneRun[]>('/api/scene-runs'),
+  getSceneRuns: (ids: number[]) => recentHistory<SceneRun>('/api/scene-runs', 'sceneId', ids, 4,
+    (a, b) => b.startedAt.localeCompare(a.startedAt) || b.runId.localeCompare(a.runId)),
 
   getEnvLatest: () =>
     request<{ season: Season; outdoor_temp: number; envSamples: EnvSample[] }>('/api/env/latest'),
@@ -161,12 +175,7 @@ export const api = {
       method: rule.id ? 'PUT' : 'POST', body: JSON.stringify(rule),
     })
   },
-  getEnvLogs: (ruleIds: number[], limit = 6) => {
-    if (!ruleIds.length) return Promise.resolve([])
-    const params = new URLSearchParams({ limit: String(limit) })
-    for (const id of ruleIds) params.append('ruleId', String(id))
-    return request<EnvLogItem[]>(`/api/env/logs?${params}`)
-  },
+  getEnvLogs: (ids: number[]) => recentHistory<EnvLogItem>('/api/env/logs', 'ruleId', ids, 6, (a, b) => b.id - a.id),
 
   updateEnvContext: (body: {
     season?: Season

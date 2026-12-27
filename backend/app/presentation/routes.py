@@ -323,8 +323,9 @@ async def new_run(scene_id: int, app: App, actor: Current) -> dict:
 
 
 @http.get("/scene-runs")
-async def runs(app: App, actor: Current) -> list:
-    return app.automation.runs(actor.role)
+async def runs(app: App, actor: Current, sceneId: IdFilters = None,
+               limit: Annotated[int | None, Query(ge=1, le=1000)] = None) -> list:
+    return app.automation.runs(actor.role, scene_ids=sceneId, limit=limit)
 
 
 @http.get("/scene-runs/{run_id}")

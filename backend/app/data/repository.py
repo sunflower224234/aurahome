@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from .models import (
-    Base, DeviceInstance, EnvLog, EnvSample, FurnitureInstance, RobotTask, Room, StateEvent, StreamHead, SystemLog,
+    Base, DeviceInstance, EnvLog, EnvSample, FurnitureInstance, RobotTask, Room, SceneRun, StateEvent, StreamHead, SystemLog,
 )
 
 Row = dict[str, Any]
@@ -35,6 +35,7 @@ class Repository(Protocol):
     def layout_rows(self, plan_ids: list[int], public_only: bool) -> list[tuple[Row, Row | None, str | None]]: ...
     def latest_robot_tracks(self) -> list[Row]: ...
     def latest_robot_task(self, robot_id: str, statuses: tuple[str, ...] | None) -> Row | None: ...
+    def recent_runs(self, scene_ids: list[int] | None, limit: int | None) -> list[Row]: ...
     def environment_logs(self, rule_ids: list[int] | None, limit: int) -> list[Row]: ...
     def latest_samples(self) -> list[Row]: ...
     def prune_samples(self, before: str, limit: int) -> int: ...
@@ -141,6 +142,12 @@ class SqlRepository:
             query = query.where(RobotTask.status.in_(statuses))
         task = self.session.scalar(query.order_by(RobotTask.started_at.desc(), RobotTask.task_id.desc()).limit(1))
         return self.fields(task) if task is not None else None
+
+    def recent_runs(self, scene_ids: list[int] | None, limit: int | None) -> list[Row]:
+        query = select(SceneRun).order_by(SceneRun.started_at.desc(), SceneRun.run_id.desc())
+        if scene_ids is not None:
+            query = query.where(SceneRun.scene_id.in_(scene_ids))
+        return [self.fields(row) for row in self.session.scalars(query.limit(limit))]
 
     def environment_logs(self, rule_ids: list[int] | None, limit: int) -> list[Row]:
         query = select(EnvLog)
