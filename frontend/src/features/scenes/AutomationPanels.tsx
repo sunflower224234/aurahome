@@ -170,7 +170,8 @@ export function EnvPanel() {
   const envLogs = useSmartHomeStore((s) => s.envLogs)
   const { updateEnvContext, saveRule } = useSmartHomeStore.getState()
   const rooms = useSmartHomeStore((s) => s.floorplan?.rooms)
-  const [roomId, setRoomId] = useState<number>()
+  const roomId = useSmartHomeStore((s) => s.envRoomId)
+  const setRoomId = useSmartHomeStore((s) => s.selectEnvRoom)
   const [draft, setDraft] = useState<Record<number, string>>({})
 
   if (role === 'guest') return <div>访客受限</div>

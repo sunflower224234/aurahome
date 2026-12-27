@@ -553,11 +553,10 @@ class AutomationService:
                     denied()
             return self.environment_payload(repo, repo.get("demo_context", 1), role, room_id)
 
-    def environment_logs(self, role: str, rule_id: int | None, limit: int) -> list[Row]:
+    def environment_logs(self, role: str, rule_ids: list[int] | None, limit: int) -> list[Row]:
         if role == "guest":
             denied()
         with self.store.transaction() as repo:
-            filters = {"rule_id": rule_id} if rule_id is not None else {}
             return [{"id": row["id"], "ruleId": row["rule_id"], "roomId": row["room_id"],
                      "revision": row["revision"], "loggedAt": row["logged_at"], **row["decision"]}
-                    for row in repo.list("env_log", newest=True, limit=limit, **filters)]
+                    for row in repo.environment_logs(rule_ids, limit)]

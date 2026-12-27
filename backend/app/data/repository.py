@@ -9,7 +9,9 @@ from sqlalchemy import create_engine, delete, event, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from .models import Base, DeviceInstance, EnvSample, FurnitureInstance, RobotTask, Room, StateEvent, StreamHead, SystemLog
+from .models import (
+    Base, DeviceInstance, EnvLog, EnvSample, FurnitureInstance, RobotTask, Room, StateEvent, StreamHead, SystemLog,
+)
 
 Row = dict[str, Any]
 TABLES = {model.__tablename__: model for model in Base.__subclasses__()}
@@ -33,6 +35,7 @@ class Repository(Protocol):
     def layout_rows(self, plan_ids: list[int], public_only: bool) -> list[tuple[Row, Row | None, str | None]]: ...
     def latest_robot_tracks(self) -> list[Row]: ...
     def latest_robot_task(self, robot_id: str, statuses: tuple[str, ...] | None) -> Row | None: ...
+    def environment_logs(self, rule_ids: list[int] | None, limit: int) -> list[Row]: ...
     def latest_samples(self) -> list[Row]: ...
     def prune_samples(self, before: str, limit: int) -> int: ...
     def system_logs(
@@ -138,6 +141,12 @@ class SqlRepository:
             query = query.where(RobotTask.status.in_(statuses))
         task = self.session.scalar(query.order_by(RobotTask.started_at.desc(), RobotTask.task_id.desc()).limit(1))
         return self.fields(task) if task is not None else None
+
+    def environment_logs(self, rule_ids: list[int] | None, limit: int) -> list[Row]:
+        query = select(EnvLog)
+        if rule_ids is not None:
+            query = query.where(EnvLog.rule_id.in_(rule_ids))
+        return [self.fields(row) for row in self.session.scalars(query.order_by(EnvLog.id.desc()).limit(limit))]
 
     def latest_samples(self) -> list[Row]:
         ids = select(func.max(EnvSample.id)).group_by(EnvSample.sensor_id)

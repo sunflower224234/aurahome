@@ -1077,3 +1077,16 @@ def test_snapshot_and_trajectory_choose_same_latest_started_task(client):
     assert expect(client.get("/api/state/snapshot"))["robotTracks"] == [latest]
     login(client, "guest")
     assert expect(client.get("/api/state/snapshot"))["robotTracks"] == []
+
+
+def test_env_log_filter_precedes_limit_and_accepts_multiple_rules(client):
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for rule_id in [4, 5, 6, 6, 6]:
+            repo.add("env_log", rule_id=rule_id, room_id=101, revision=1,
+                     logged_at="2026-01-01T00:00:00Z", decision={"status": "skipped"})
+    path = "/api/env/logs?limit=2"
+    assert [row["ruleId"] for row in expect(client.get(path + "&ruleId=4&ruleId=5"))] == [5, 4]
+    assert all(row["ruleId"] == 4 for row in expect(client.get(path + "&ruleId=4")))
+    assert client.get(path + "&ruleId=0").status_code == 422
+    login(client, "guest")
+    error(client.get(path + "&ruleId=4&ruleId=5"), 403, "FORBIDDEN")

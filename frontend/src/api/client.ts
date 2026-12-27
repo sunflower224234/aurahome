@@ -161,7 +161,12 @@ export const api = {
       method: rule.id ? 'PUT' : 'POST', body: JSON.stringify(rule),
     })
   },
-  getEnvLogs: (limit = 20) => request<EnvLogItem[]>(`/api/env/logs?limit=${limit}`),
+  getEnvLogs: (ruleIds: number[], limit = 6) => {
+    if (!ruleIds.length) return Promise.resolve([])
+    const params = new URLSearchParams({ limit: String(limit) })
+    for (const id of ruleIds) params.append('ruleId', String(id))
+    return request<EnvLogItem[]>(`/api/env/logs?${params}`)
+  },
 
   updateEnvContext: (body: {
     season?: Season

@@ -4,7 +4,7 @@ from anyio import create_task_group
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, PositiveInt
 from starlette.exceptions import HTTPException
 from starlette.requests import HTTPConnection
 
@@ -20,6 +20,7 @@ http = APIRouter(prefix="/api")
 ws = APIRouter()
 COOKIE = "smart_home_demo"
 PositiveFilter = Annotated[int | None, Query(gt=0)]
+IdFilters = Annotated[list[PositiveInt] | None, Query(max_length=500)]
 Limit = Annotated[int, Query(ge=1, le=1000)]
 
 
@@ -362,7 +363,7 @@ async def delete_env_rule(rule_id: int, app: App, actor: Current) -> None:
 
 
 @http.get("/env/logs")
-async def env_logs(app: App, actor: Current, ruleId: PositiveFilter = None, limit: Limit = 100) -> list:
+async def env_logs(app: App, actor: Current, ruleId: IdFilters = None, limit: Limit = 100) -> list:
     return app.automation.environment_logs(actor.role, ruleId, limit)
 
 

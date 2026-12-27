@@ -80,6 +80,8 @@ interface SmartHomeState {
   sceneRuns: SceneRun[]
   envRules: RuleItem[]
   envLogs: EnvLogItem[]
+  envRoomId: number | null
+  selectEnvRoom: (roomId: number) => void
   stateLogs: StateLogItem[]
 
   selectedFurnitureId: number | null
@@ -188,6 +190,7 @@ function emptyWorkspace() {
     sceneRuns: [],
     envRules: [],
     envLogs: [],
+    envRoomId: null,
     stateLogs: [],
 
     selectedFurnitureId: null,
@@ -716,6 +719,11 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       return bootstrapPromise
     },
 
+    selectEnvRoom: (envRoomId) => {
+      set({ envRoomId, envLogs: [] })
+      void get().refreshLogsAndRuns()
+    },
+
     refreshLogsAndRuns: async () => {
       if (get().authStatus !== 'authenticated' || get().authLoading || get().role === 'guest') return
       const { rightTab } = get()
@@ -737,7 +745,12 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           const ids = new Set(get().scenes.map((s) => s.id))
           set({ sceneRuns: sceneRuns.filter((run) => ids.has(run.sceneId)), envSeason: climate.season, envOutdoorTemp: climate.outdoor_temp })
         } else {
-          const [envLogs, envRules] = await Promise.all([api.getEnvLogs(20), api.getEnvRules()])
+          const { floorplan, envSamples, envRules: currentRules, envRoomId } = get()
+          const sensed = new Set(Object.values(envSamples).map((sample) => sample.roomId))
+          const active = envRoomId !== null && sensed.has(envRoomId)
+            ? envRoomId : floorplan?.rooms.find((room) => sensed.has(room.id))?.id
+          const visible = currentRules.filter((rule) => rule.roomId === active || rule.roomId === null)
+          const [envLogs, envRules] = await Promise.all([api.getEnvLogs(visible.map((r) => r.id)), api.getEnvRules()])
           if (session !== sessionVersion || request !== panelRequest) return
           const rules = rulesFor(get().floorplan, get().devices, envRules)
           const ids = new Set(rules.map((r) => r.id))
