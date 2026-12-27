@@ -62,3 +62,20 @@ test('slow background refreshes finish while explicit refreshes supersede stale 
   await slow
   assert.equal(store.getState().sceneRuns[0].runId, 'manual')
 })
+
+test('polling discovers rules changed by another user before requesting history', async (t) => {
+  const added = { id: 2, roomId: 101 }
+  const otherHome = { id: 3, roomId: 202 }
+  api.getScenes.mock.mockImplementation(async () => [added, otherHome])
+  const runs = t.mock.method(api, 'getSceneRuns', async () => [])
+  await store.getState().refreshLogsAndRuns(true)
+  assert.deepEqual(store.getState().scenes, [added])
+  assert.deepEqual(runs.mock.calls[0].arguments[0], [2])
+
+  store.setState({ rightTab: 'env', envSamples: { sensor: { roomId: 101 } } })
+  t.mock.method(api, 'getEnvRules', async () => [added, otherHome])
+  const logs = t.mock.method(api, 'getEnvLogs', async () => [])
+  await store.getState().refreshLogsAndRuns(true)
+  assert.deepEqual(store.getState().envRules, [added])
+  assert.deepEqual(logs.mock.calls[0].arguments[0], [2])
+})

@@ -736,11 +736,14 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       const request = ++panelRequest
       pendingPanel = request
       const session = sessionVersion
+      const current = () => session === sessionVersion && request === panelRequest && rightTab === get().rightTab
       try {
         if (rightTab === 'scenes') {
-          const sceneIds = get().scenes.map((scene) => scene.id)
-          const [sceneRuns, climate] = await Promise.all([api.getSceneRuns(sceneIds), api.getEnvLatest()])
-          if (session !== sessionVersion || request !== panelRequest) return
+          const [allScenes, climate] = await Promise.all([api.getScenes(), api.getEnvLatest()])
+          if (!current()) return
+          const scenes = rulesFor(get().floorplan, get().devices, allScenes)
+          const sceneRuns = await api.getSceneRuns(scenes.map((scene) => scene.id))
+          if (!current()) return
           const latest = get().sceneRuns[0]
           const finished = latest?.status === 'running' && sceneRuns.find((r) => r.runId === latest.runId && r.status !== 'running')
           if (finished) {
@@ -751,19 +754,19 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
             const outcome = RUN_STATUS_LABELS[finished.status] ?? finished.status
             get().pushToast(tone, `场景执行${outcome} · 完成 ${n}/${finished.actions.length}${reason}`)
           }
-          const ids = new Set(get().scenes.map((s) => s.id))
-          set({ sceneRuns: sceneRuns.filter((run) => ids.has(run.sceneId)), envSeason: climate.season, envOutdoorTemp: climate.outdoor_temp })
+          set({ scenes, sceneRuns, envSeason: climate.season, envOutdoorTemp: climate.outdoor_temp })
         } else {
-          const { floorplan, envSamples, envRules: currentRules, envRoomId } = get()
+          const allRules = await api.getEnvRules()
+          if (!current()) return
+          const { floorplan, envSamples, devices, envRoomId } = get()
+          const envRules = rulesFor(floorplan, devices, allRules)
           const sensed = new Set(Object.values(envSamples).map((sample) => sample.roomId))
           const active = envRoomId !== null && sensed.has(envRoomId)
             ? envRoomId : floorplan?.rooms.find((room) => sensed.has(room.id))?.id
-          const visible = currentRules.filter((rule) => rule.roomId === active || rule.roomId === null)
-          const [envLogs, envRules] = await Promise.all([api.getEnvLogs(visible.map((r) => r.id)), api.getEnvRules()])
-          if (session !== sessionVersion || request !== panelRequest) return
-          const rules = rulesFor(get().floorplan, get().devices, envRules)
-          const ids = new Set(rules.map((r) => r.id))
-          set({ envLogs: envLogs.filter((log) => ids.has(log.ruleId)), envRules: rules })
+          const visible = envRules.filter((rule) => rule.roomId === active || rule.roomId === null)
+          const envLogs = await api.getEnvLogs(visible.map((r) => r.id))
+          if (!current()) return
+          set({ envLogs, envRules })
         }
       } catch (err) {
         if (session === sessionVersion && request === panelRequest) console.error('面板刷新失败', err)
