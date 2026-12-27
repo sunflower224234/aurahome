@@ -30,6 +30,7 @@ export interface Bounds {
 export type WallSpan = { start: number; end: number }
 
 export function designWindows(wall: Wall, plan: FloorPlanSnapshot, length: number, doors: WallSpan[]): WallSpan[] {
+  if (wall.windows) return wall.windows
   const { start, end } = wall
   const vertical = start.x_cm === end.x_cm
   const exterior = vertical

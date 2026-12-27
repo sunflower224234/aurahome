@@ -1,5 +1,8 @@
+import { Household } from './Household'
+import { CleaningTools } from './CleaningTools'
 import { NewRule } from './RuleComposer'
-import { useState } from 'react'
+import { request } from '../../api/client'
+import { useEffect, useState } from 'react'
 import {
   Battery,
   Bot,
@@ -42,6 +45,31 @@ function logReason(reason: string, envRules: RuleItem[]): string {
       return rule ? `「${rule.name}」` : '规则'
     })
     .replace(/\b(\w+)(?= 让位)/g, (capability) => CAP_LABELS[capability] ?? capability)
+}
+
+function ModeBar() {
+  const id = useSmartHomeStore((s) => s.floorplan?.id)
+  const [mode, setMode] = useState('')
+  const { pushToast } = useSmartHomeStore.getState()
+  useEffect(() => {
+    if (!id) return
+    let live = true
+    const refresh = () => request<{mode: string}>(`/api/floorplans/${id}/mode`)
+      .then(r => { if (live) setMode(r.mode) }).catch(() => { if (live) setMode('') })
+    void refresh()
+    const timer = window.setInterval(refresh, 1500)
+    return () => { live = false; clearInterval(timer) }
+  }, [id])
+  if (!id || !mode) return null
+  return <div className="glass-well flex items-center justify-between gap-2 p-3 text-xs">
+    当前 · {mode}
+    {mode !== '日常模式' && <button className="glass-btn-secondary" onClick={async () => {
+      try {
+        const data = await request<{mode: string}>(`/api/floorplans/${id}/mode`, { method: 'DELETE' })
+        setMode(data.mode)
+      } catch (e) { pushToast('error', String(e)) }
+    }}>恢复日常</button>}
+  </div>
 }
 
 export function ScenesPanel() {
@@ -93,14 +121,17 @@ export function ScenesPanel() {
 
       <div className="space-y-2">
         <div className="p3-section-title">场景</div>
+        <ModeBar />
+        <Household />
         {role === 'admin' && <NewRule />}
         {!scenes.length && <div className="glass-well p-3 text-xs">暂无场景。请管理员在「布置房间」中选择「智能布置」，配置联动后保存。</div>}
         <div className="space-y-2">
           {scenes.map((sc) => (
-            <div key={sc.id} className="glass-card flex items-center justify-between gap-2 p-3">
+            <div key={sc.id} className="glass-card flex flex-wrap items-center justify-between gap-2 p-3">
               <div className="min-w-0">
                 <div className="text-[13px] font-bold text-(--text-primary)">{sc.name}</div>
-                <div className="text-[11px] tabular-nums text-(--text-secondary)">{sc.actions_config.length} 动作</div>
+                <div className="text-[11px] tabular-nums text-(--text-secondary)">{sc.condition_config.length} 条件 · {sc.actions_config.length} 动作</div>
+                {role === 'admin' && <NewRule rule={sc} />}
               </div>
               {role === 'admin' && <button type="button" className="glass-btn-secondary ml-auto shrink-0"
                 onClick={() => void saveRule({ ...sc, enabled: !sc.enabled })}>{sc.enabled ? '停用' : '启用'}</button>}
@@ -275,6 +306,7 @@ export function EnvPanel() {
           <div key={rule.id} className="glass-well space-y-2 p-3 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="font-bold">{rule.name}</span>
+              {role === 'admin' && active && rule.source !== 'safety' && <NewRule rule={rule} room={active} />}
               {condition && <span className="text-(--accent-primary)">
                 {operators[condition.op]} {String(condition.value)} {lux ? 'lx' : temp ? '°C' : '%'}
               </span>}
@@ -396,6 +428,7 @@ export function RobotPanel() {
         </div>
       </div>
 
+      <CleaningTools key={floorplan.id+'-'+floorplan.plan_revision} plan={floorplan} robot={robotDevice.deviceId} locked={isRunning || robotStarting}/>
       <div className="space-y-2">
         <button
           type="button"

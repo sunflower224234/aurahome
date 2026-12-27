@@ -121,7 +121,7 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
           className="device-row-select"
         >
           <span className="device-medallion" aria-hidden="true">
-            <Icon size={15} />
+            {type?.icon_url || <Icon size={15} />}
           </span>
           <span className="min-w-0">
             <span title={name} className="device-row-name block truncate text-[13px] font-bold">{name}</span>
@@ -222,7 +222,7 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
                   <li key={item.id} className="device-row" data-selected={item.id === selectedFurnitureId}>
                     <button type="button" className="device-row-select" aria-pressed={item.id === selectedFurnitureId}
                       onClick={() => selectItem(item.id, null)}>
-                      <span className="device-medallion"><Icon size={15} /></span>
+                      <span className="device-medallion">{types.find(t => t.type_code === item.type_code)?.icon_url || <Icon size={15} />}</span>
                       <span className="min-w-0">
                         <span className="device-row-name block truncate text-[13px] font-bold">{item.name}</span>
                         <span className="device-row-meta block truncate text-[11px]">{item.id < 0 && controllable.has(item.type_code) && '待绑定 · '}{item.w_cm} × {item.h_cm} cm</span>

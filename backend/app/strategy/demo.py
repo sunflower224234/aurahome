@@ -8,6 +8,7 @@ from ..control.stream import StateStream
 from ..control.telemetry import TelemetryControl
 from ..data.repository import Repository, Row, Store, timestamp
 from ..data.seed import reset_demo
+from .household import run_due
 from .audit import AuditService, record_log
 from .automation import AutomationService, SOURCES, condition_status, readings_for, rule_readings
 from .contracts import Command
@@ -177,6 +178,8 @@ class Demo:
             self.automation.manual_hold(device, timestamp(now)) or self.automation.pending_manual(repo, device_id)
         ):
             return DemoError(409, "MANUAL_OVERRIDE", "设备处于手动接管期或正在处理手动指令。")
+        if source == "automation" and (blocked := self.automation.mode_block(repo, device, capability)):
+            return DemoError(409, "SCENE_PRIORITY", blocked)
         if source == "automation" and (device_id, capability) in self.automation.scene_claims(repo):
             return DemoError(409, "SCENE_PRIORITY", "环境自动动作让位给一键场景。")
         return None
@@ -214,6 +217,7 @@ class Demo:
     async def environment_loop(self) -> None:
         while True:
             self.automation.sample_and_evaluate()
+            run_due(self)
             await asyncio.sleep(1)
 
     async def robot_loop(self) -> None:

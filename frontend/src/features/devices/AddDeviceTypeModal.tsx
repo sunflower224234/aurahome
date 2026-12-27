@@ -1,4 +1,6 @@
-﻿import { useRef, useState } from 'react'
+import { ModelPreview } from './ModelPreview'
+import { symbols } from './symbols'
+import { useRef, useState } from 'react'
 import { useEffect, type FormEvent } from 'react'
 import { Plus, X } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
@@ -84,6 +86,7 @@ export function AddDeviceTypeModal({ onClose }: Props) {
   const registerDeviceType = useSmartHomeStore((s) => s.registerDeviceType)
   const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
   const [rows, setRows] = useState(INITIAL_ROWS)
+  const [preview, setPreview] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const nextId = useRef(INITIAL_ROWS.length + 1)
@@ -132,7 +135,7 @@ export function AddDeviceTypeModal({ onClose }: Props) {
         type_code,
         display_name,
         category: String(form.get('category')),
-        icon_url: null,
+        icon_url: String(form.get('icon') || '') || null,
         model_url: String(form.get('model_url')).trim() || null,
         default_w_cm,
         default_h_cm,
@@ -178,17 +181,31 @@ export function AddDeviceTypeModal({ onClose }: Props) {
               </label>
               <label className="space-y-1">
                 <span>分类</span>
-                <select name="category" defaultValue="appliance" className={fieldClass}>
+                <input name="category" required maxLength={64} list="category-options" defaultValue="appliance" className={fieldClass} />
+                <datalist id="category-options">
                   <option value="appliance">家电</option>
                   <option value="furniture">家具</option>
                   <option value="lighting">灯具</option>
                   <option value="sensor">传感器</option>
-                </select>
+                </datalist>
+              </label>
+              <label className="col-span-full space-y-1">
+                <span>图标</span><select name="icon" className={fieldClass}><option value="">默认</option>{symbols.map(s=><option key={s}>{s}</option>)}</select>
               </label>
               <label className="col-span-full space-y-1">
                 <span>3D 模型地址（选填）</span>
                 <input name="model_url" maxLength={512} placeholder="/models/chair.glb" className={fieldClass} />
               </label>
+              <button type="button" className="glass-btn-secondary" onClick={e=>{
+                const path=String(new FormData(e.currentTarget.form!).get('model_url')??'').trim()
+                if (!/^(?:\/models\/|https:\/\/).+\.gl(?:b|tf)$/.test(path) || path.includes('..')) {
+                  setError('请填写 /models/ 下或 HTTPS 的 .glb 或 .gltf 模型地址')
+                  return
+                }
+                setError('')
+                setPreview(path)
+              }}>预览模型</button>
+              <ModelPreview key={preview} url={preview} />
             </div>
 
             <div className="space-y-2">

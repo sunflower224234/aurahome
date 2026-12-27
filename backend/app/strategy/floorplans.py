@@ -98,9 +98,14 @@ def clip_public_walls(data: Row, public_area: BaseGeometry) -> None:
         for index, (start, end, (x1, y1), (x2, y2)) in enumerate(sorted(segments)):
             wall_id = wall["id"] if index == 0 else next(name for name in extra_ids if name not in occupied_ids)
             segment = {**wall, "id": wall_id, "start": {"x_cm": x1, "y_cm": y1}, "end": {"x_cm": x2, "y_cm": y2}}
+            if wall.get("windows") is not None:
+                segment["windows"] = [{"start": w["start"] - start, "end": w["end"] - start}
+                                      for w in wall["windows"] if start <= w["start"] and w["end"] <= end]
             offset = 0.0
             # Join straight wall runs across room seams, keeping both sets of openings.
             for previous in walls:
+                if previous.get("windows") is not None or segment.get("windows") is not None:
+                    continue
                 if (previous["end"] != segment["start"] or previous["thickness_cm"] != segment["thickness_cm"]
                         or previous.get("kind", "solid") != segment.get("kind", "solid")):
                     continue
@@ -138,7 +143,15 @@ def snapshot(repo: Repository, plan: Row, *, public_only: bool = False) -> Row:
         "walls": [{"kind": "solid", **w} for w in geometry["walls"]],
         "openings": [{"kind": "swing", **o} for o in geometry["openings"]],
     }
+    for opening in geometry["openings"]:
+        if opening.get("direction") == "auto":
+            opening.pop("direction")
+    for wall in geometry["walls"]:
+        if wall.get("windows") is None:
+            wall.pop("windows", None)
     data = {key: value for key, value in plan.items() if key not in {"walls_and_openings_json", "dock_pose_json"}}
+    if not public_only and plan["walls_and_openings_json"].get("exclusions"):
+        data["exclusions"] = plan["walls_and_openings_json"]["exclusions"]
     data.update(geometry, rooms=[room_payload(room) for room in rooms],
                 furniture=sorted(furniture, key=lambda item: item["id"]), dock=plan["dock_pose_json"])
     if public_only:
@@ -174,6 +187,10 @@ def check_room_overlap(first_id: int, first: Polygon, second_id: int, second: Po
 def validate_geometry(repo: Repository, data: Row) -> None:
     width, height = data["width_cm"], data["height_cm"]
     bounds = box(0, 0, width, height)
+    for zone in data.get("exclusions", []):
+        shape = box(zone["x"], zone["y"], zone["x"] + zone["width"], zone["y"] + zone["height"])
+        if not bounds.covers(shape) or (data["dock"] and shape.distance(Point(xy(data["dock"]))) <= 32):
+            invalid("禁扫区不能越界或覆盖充电桩，请离充电桩至少 32 厘米。")
     walls = unique(data["walls"], "墙体")
     unique(data["openings"], "门洞")
     rooms = unique(data["rooms"], "房间")
@@ -195,6 +212,25 @@ def validate_geometry(repo: Repository, data: Row) -> None:
         if opening.get("kind") == "sliding" and end - start < 60:
             invalid("推拉门宽度至少 60 厘米。", openingId=opening["id"])
         intervals[key].append((start, end))
+    for key, wall in walls.items():
+        if not wall.get("windows"):
+            continue
+        if wall.get("kind") == "railing":
+            invalid("护栏不能开窗。")
+        reserved = list(intervals[key])
+        line = LineString([xy(wall["start"]), xy(wall["end"])])
+        for item in data["furniture"]:
+            point = Point(xy(item))
+            if item["type_code"] == "ac" and line.distance(point) <= 80:
+                center = line.project(point)
+                reserved.append((center - item["w_cm"]/2, center + item["w_cm"]/2))
+        for window in wall["windows"]:
+            a, z = window["start"], window["end"]
+            if a < 8 or z > lengths[key] - 8 or z - a < 30 or any(
+                a < hi + 14 - 1e-6 and z > lo - 14 + 1e-6 for lo, hi in reserved
+            ):
+                invalid("窗户越界或与门窗、空调重叠，请保留 14 厘米间距。", wallId=key)
+            reserved.append((a, z))
     for key, values in intervals.items():
         values.sort()
         if any(first[1] > second[0] for first, second in zip(values, values[1:])):
@@ -271,9 +307,11 @@ def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) ->
             repo.update("furniture_instance", key, **fields)
     for key in existing_rooms.keys() - room_ids.keys():
         sensors = repo.get("demo_context", 1)["sensors"]
-        if (repo.list("device_instance", room_id=key) or repo.list("scene_rule", room_id=key)
-                or any(sensor["room_id"] == key for sensor in sensors.values())):
-            invalid("房间仍关联设备、传感器或规则。", roomId=key)
+        if repo.list("device_instance", room_id=key) or repo.list("scene_rule", room_id=key):
+            invalid("房间仍关联独立设备或规则，请先调整。", roomId=key)
+        if any(s["room_id"] == key for s in sensors.values()):
+            repo.update("demo_context", 1, sensors={k: s for k, s in sensors.items() if s["room_id"] != key})
+            repo.invalidate_stream()
         repo.delete("room", id=key)
     return created_items
 
@@ -344,7 +382,8 @@ class FloorplanService:
     def plan_fields(data: Row) -> Row:
         return {
             **{key: data[key] for key in ("name", "width_cm", "height_cm", "edit_grid_cm", "robot_grid_cm")},
-            "walls_and_openings_json": {"walls": data["walls"], "openings": data["openings"]},
+            "walls_and_openings_json": {"walls": data["walls"], "openings": data["openings"],
+                                        "exclusions": data.get("exclusions", [])},
             "dock_pose_json": data["dock"],
         }
 
@@ -355,9 +394,15 @@ class FloorplanService:
             invalid("请求体户型 ID 与路径不一致。", floorPlanId=plan_id)
         with self.store.transaction(write=True) as repo:
             plan = require(repo, "floor_plan", plan_id)
-            data = body.model_dump(exclude={"newDevices", "detachDeviceIds", "smartSetup"})
+            data = body.model_dump(exclude={"newDevices", "detachDeviceIds", "smartSetup", "setupPolicy"})
             current = snapshot(repo, plan)
             self.check_edit(repo, plan, body.plan_revision, data)
+            from .archive import serialize_home
+            backup = serialize_home(self, repo, plan_id)
+            if repo.get("previous_layout", plan_id):
+                repo.update("previous_layout", plan_id, archive=backup)
+            else:
+                repo.add("previous_layout", floor_plan_id=plan_id, archive=backup)
             remaining = {item.id for item in body.furniture}
             removed = {item["deviceId"]: item for item in current["furniture"]
                        if item["deviceId"] and item["id"] not in remaining}
@@ -389,7 +434,7 @@ class FloorplanService:
                 ))
             saved = self.finish_edit(repo, plan, data)
             if body.smartSetup:
-                self.automation.configure_home(repo, actor, saved)
+                self.automation.configure_home(repo, actor, saved, body.setupPolicy)
             record_log(repo, category="floorplan", action="floorplan_save", target=str(plan_id),
                        detail=f"保存户型「{body.name}」的第 {saved['plan_revision']} 版。",
                        actor=actor.identity, role=actor.role)

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { addBalcony, extendWall, exteriorRun, reshape, resizeCanvas, draw, putDoor, snap } from '../src/features/floorplan/wallGeometry.ts'
+import { balconyInfo, removeCorner, addBalcony, extendWall, exteriorRun, reshape, resizeCanvas, draw, putDoor, snap } from '../src/features/floorplan/wallGeometry.ts'
 import { designWindows, placementRoom } from '../src/features/floorplan/furnitureGeometry.ts'
 
 const p = (x_cm, y_cm) => ({ x_cm, y_cm })
@@ -134,4 +134,24 @@ test('空调和窗户保留间隙，反向墙、竖墙及扩建后的窗户也�
     for (const window of windows)
       assert.ok(window.start >= center + 64 - 1e-6 || window.end <= center - 64 + 1e-6)
   }
+})
+
+test('空阳台调整进深与拆除只影响附属结构',()=>{
+  const wall=home.walls.find(w=>w.start.y_cm===560 && w.end.y_cm===560)
+  const plan=addBalcony(home,exteriorRun(home,wall,400),300,140,160)
+  const resized=balconyInfo(plan,plan.walls.at(-1)).resize(180)
+  const next=balconyInfo(resized,resized.walls.at(-1))
+  assert.equal(next.depth,180)
+  const clean=next.remove()
+  assert.equal(clean.rooms.length,1)
+  assert.equal(clean.openings.length,0)
+  assert.equal(clean.walls.length,home.walls.length)
+})
+test('自定义窗户和无窗墙覆盖自动窗，普通折点可移除',()=>{
+  const wall=home.walls[0]
+  assert.deepEqual(designWindows({...wall,windows:[]},home,800,[]),[])
+  const custom=[{start:70,end:130}]
+  assert.deepEqual(designWindows({...wall,windows:custom},home,800,[]),custom)
+  const bent=reshape(home,[p(400,0)],0,40)
+  assert.equal(removeCorner(bent,p(400,40)).walls.length,home.walls.length)
 })

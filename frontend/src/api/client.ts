@@ -52,7 +52,7 @@ export function setUnauthorizedHandler(fn: () => void) {
   unauthorizedHandler = fn
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   const version = authVersion
   const token = getAuthToken()
@@ -174,10 +174,10 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  planRobot: (robotId: string, floorPlanId: number, plan_revision: number, targetRoomId: number | null = null) =>
+  planRobot: (robotId: string, floorPlanId: number, plan_revision: number, targetRoomId: number | null = null, selection?: import('../types/smarthome').Selection) =>
     request<RobotPlanResponse>(`/api/robots/${encodeURIComponent(robotId)}/plan`, {
       method: 'POST',
-      body: JSON.stringify({ floorPlanId, plan_revision, targetRoomId }),
+      body: JSON.stringify({ floorPlanId, plan_revision, targetRoomId, ...selection }),
     }),
   startRobot: (robotId: string, taskId: string, plan_revision: number) =>
     request<{ taskId: string; status: string }>(`/api/robots/${encodeURIComponent(robotId)}/tasks`, {

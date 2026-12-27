@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import type { FloorPlanSnapshot as Plan, Point, Wall, Opening } from '../../types/smarthome'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import { useModal } from '../../utils/useModal'
+import { WallDetails } from './WallDetails'
 import { addBalcony, extendWall, exteriorRun, junctions, reshape, resizeCanvas, draw, length, nearest, putDoor, snap } from './wallGeometry'
 import type { WallDirection } from './furnitureGeometry'
 
@@ -47,6 +48,7 @@ export function WallMenu({ plan, choose }: { plan: Plan; choose: (tool: WallTool
         <button className="glass-btn-secondary" disabled={!plan.walls.some(w => w.id.startsWith('loose-'))}
           onClick={() => choose('erase')}>拆独立墙</button>
       </div>
+      <WallDetails plan={plan} close={() => choose(null)} />
       <p>已有户型可直接拖墙或增加拐点。扩建和添加阳台时会自动放大画布。横、竖隔墙会自动留门。</p>
       <p>重画外墙将替换单间的原有墙体，仅适用于没有家具和门洞的单间。</p>
     </div>
@@ -67,11 +69,14 @@ function DoorSheet({ plan, selection, close, apply }: {
       e.preventDefault()
       const values = new FormData(e.currentTarget)
       try {
-        apply(putDoor(plan, wall, Number(values.get('offset')), Number(values.get('width')), values.has('open'), old, values.get('kind') === 'sliding' ? 'sliding' : 'swing'))
+        apply(putDoor(plan, wall, Number(values.get('offset')), Number(values.get('width')), values.has('open'), old, values.get('kind') === 'sliding' ? 'sliding' : 'swing', values.get('direction') as Opening['direction']))
       } catch (err) { setError((err as Error).message) }
     }}>
       <label>门的类型<select name="kind" className="glass-field" defaultValue={old?.kind ?? 'swing'}>
         <option value="swing">平开门</option><option value="sliding">双扇推拉门（打开一半）</option>
+      </select></label>
+      <label>平开门开启方向<select name="direction" className="glass-field" defaultValue={old?.direction ?? 'auto'}>
+        <option value="auto">自动</option><option value="left">沿墙起点看向终点 · 左开</option><option value="right">沿墙起点看向终点 · 右开</option>
       </select></label>
       <p>墙长 {span.toFixed(1)} cm · 从 ({wall.start.x_cm.toFixed(0)}, {wall.start.y_cm.toFixed(0)}) 沿墙测量</p>
       <div className="grid grid-cols-2 gap-3">

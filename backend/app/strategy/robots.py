@@ -27,6 +27,16 @@ def robot_room(repo: Repository, robot_id: str) -> Row:
 DOCK_RESERVE = 1.0
 
 
+def active_targets(plan: Row, cleaned: list) -> list:
+    if "targetGroups" not in plan:
+        return plan["targetCells"]
+    done = set(map(tuple, cleaned))
+    for group in plan["targetGroups"]:
+        if any(tuple(c) not in done for c in group):
+            return group
+    return []
+
+
 class RobotService:
     def __init__(self, store: Store, telemetry: TelemetryControl, low_battery: float):
         self.store = store
@@ -48,15 +58,17 @@ class RobotService:
                 target = next((room for room in data["rooms"] if room["id"] == body.targetRoomId), None)
                 if target is None:
                     raise DemoError(422, "INVALID_GEOMETRY", "目标房间不属于此户型。")
-            paths = make_paths(data, target, robot_id)
+            paths = make_paths(data, target, robot_id, body.roomOrder, body.area.model_dump() if body.area else None)
             task_id = f"task-{uuid4().hex}"
-            result = {"taskId": task_id, "robotId": robot_id, **body.model_dump(), **paths}
+            result = {"taskId": task_id, "robotId": robot_id, **body.model_dump(exclude={"roomOrder", "area"}), **paths}
+            if body.area or body.roomOrder:
+                result["selection"] = body.model_dump(include={"area", "roomOrder"})
             repo.add("robot_task", task_id=task_id, robot_id=robot_id, floor_plan_id=plan["id"],
                      plan_revision=body.plan_revision, target_room_id=body.targetRoomId,
                      created_at=timestamp(), started_at=None, status="planned", plan={**result, "sceneCollision": 2}, track=None)
             record_log(repo, category="robot", action="robot_plan", target=robot_id,
                        detail=f"规划清扫任务（{task_id}）。", actor=actor.identity, role=actor.role)
-            return {key: value for key, value in result.items() if key not in {"targetCells", "dockTheta"}}
+            return {key: value for key, value in result.items() if key not in {"targetCells", "dockTheta", "targetGroups"}}
 
     def start(self, actor: Actor, robot_id: str, body: RobotStart) -> Row:
         if actor.role == "guest":
@@ -102,7 +114,7 @@ class RobotService:
             task = repo.update("robot_task", task["task_id"], started_at=timestamp(), plan=plan)
             state = "returning" if cell != plan["dockCell"] else "cleaning"
             self.telemetry.pose(repo, task, cell, state, initial_battery=initial,
-                                covered=cell if state == "cleaning" and cell in plan["targetCells"] else None)
+                                covered=cell if state == "cleaning" and cell in active_targets(plan, []) else None)
             record_log(repo, category="robot", action="robot_start", target=robot_id,
                        detail=f"启动清扫任务（{body.taskId}）。", actor=actor.identity, role=actor.role)
             return {"taskId": body.taskId, "plan_revision": body.plan_revision, "status": "accepted"}
@@ -224,7 +236,8 @@ class RobotService:
             if low or pose["battery"] + 1e-8 < cost:
                 self.begin_return(repo, task, cell, resume=True)
                 return
-            new_cell = step in plan["targetCells"] and step not in task["track"]["cleanedCells"]
+            cleaned = task["track"]["cleanedCells"]
+            new_cell = step in active_targets(plan, cleaned) and step not in cleaned
             task = repo.update("robot_task", task["task_id"], plan={**plan, "cursor": cursor + 1})
             self.telemetry.pose(repo, task, step, state, covered=step if new_cell else None)
         elif state == "returning":
@@ -249,7 +262,8 @@ class RobotService:
     def resume_from_dock(self, repo: Repository, task: Row) -> None:
         plan = task["plan"]
         dock = plan["dockCell"]
-        pending = set(map(tuple, plan["targetCells"])) - set(map(tuple, task["track"]["cleanedCells"]))
+        cleaned = task["track"]["cleanedCells"]
+        pending = set(map(tuple, active_targets(plan, cleaned))) - set(map(tuple, cleaned))
         route = plan["coveragePath"]
         index = next((i for i in range(plan["cursor"], len(route)) if tuple(route[i]) in pending), None)
         if index is None:
@@ -272,3 +286,15 @@ class RobotService:
                 continue
             for task in repo.list("robot_task", status=status):
                 self.telemetry.pose(repo, task, current_cell(task), "failed")
+
+    def history(self, role: str, robot_id: str) -> list[Row]:
+        if role == "guest":
+            denied()
+        with self.store.transaction() as repo:
+            robot_room(repo, robot_id)
+            rows = [t for t in repo.list("robot_task", robot_id=robot_id) if t["track"]]
+            return [{"id": t["task_id"], "start": t["started_at"], "status": t["status"],
+                     "revision": t["plan_revision"], "count": len(t["track"]["cleanedCells"]),
+                     "total": t["plan"]["reachableTargetCellCount"], "step": t["plan"]["grid"]["cellSizeCm"],
+                     "battery": t["track"]["pose"]["battery"], "end": t["plan"].get("lastPoseAt")}
+                    for t in sorted(rows, key=lambda t: t["started_at"], reverse=True)[:20]]

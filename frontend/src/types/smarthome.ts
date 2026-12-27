@@ -42,6 +42,7 @@ export interface Point {
 }
 
 export interface Wall {
+  windows?: Array<{start:number; end:number}> | null
   kind?: 'solid' | 'railing'
   id: string
   start: Point
@@ -50,6 +51,7 @@ export interface Wall {
 }
 
 export interface Opening {
+  direction?: 'auto' | 'left' | 'right'
   kind?: 'swing' | 'sliding'
   id: string
   wallId: string
@@ -86,9 +88,13 @@ export interface PlacedFurniture {
   deviceId: string | null
 }
 
+export interface Zone { x:number; y:number; width:number; height:number }
+export interface Selection { area?: Zone | null; roomOrder?: number[] }
 export interface FloorPlanSnapshot {
+  exclusions?: Zone[]
   staging?: Array<{ id: string; kind: 'plant' | 'tv' | 'cabinet'; x: number; y: number; w: number; h: number; rotation: number }>
   smartSetup?: boolean
+  setupPolicy?: 'preserve' | 'rebuild' | 'sensors'
   id: number
   name: string
   plan_revision: number
@@ -174,6 +180,7 @@ export interface RobotTrack {
 }
 
 export interface RobotPlanResponse {
+  selection?: Selection
   taskId: string
   robotId: string
   floorPlanId: number
@@ -278,6 +285,7 @@ export interface EnvLogItem {
 }
 
 export interface StateLogItem {
+  source?: 'user' | 'scene' | 'automation' | 'safety' | 'sample'
   deviceId: string
   capability: string
   value: boolean | number | string

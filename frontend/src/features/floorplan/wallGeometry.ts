@@ -127,7 +127,7 @@ export function draw(plan: Plan, path: Point[], mode: 'line' | 'divide' | 'outli
   return { ...plan, walls, rooms, furniture }
 }
 
-export function putDoor(plan: Plan, wall: Wall, center: number, width: number, open: boolean, old?: Opening, kind: Opening['kind'] = old?.kind ?? 'swing'): Plan {
+export function putDoor(plan: Plan, wall: Wall, center: number, width: number, open: boolean, old?: Opening, kind: Opening['kind'] = old?.kind ?? 'swing', direction: Opening['direction'] = old?.direction): Plan {
   if (wall.kind === 'railing') throw Error('护栏不能开门，请选择普通墙面。')
   if (kind === 'sliding' && width < 60) throw Error('推拉门宽度至少 60 cm。')
   const start = center - width / 2, end = center + width / 2
@@ -145,7 +145,8 @@ export function putDoor(plan: Plan, wall: Wall, center: number, width: number, o
         throw Error('门洞不能压住另一面墙的连接点。')
     }
   }
-  const door = { kind, id: old?.id ?? newLayoutId(), wallId: wall.id, start_offset_cm: start, end_offset_cm: end, is_open: open }
+  if (wall.windows?.some(w => start < w.end+14 && end > w.start-14)) throw Error('门与自定义窗户至少相距 14 cm。')
+  const door = { kind, ...(direction && kind === 'swing' ? {direction} : {}), id: old?.id ?? newLayoutId(), wallId: wall.id, start_offset_cm: start, end_offset_cm: end, is_open: open }
   return { ...plan, openings: old ? plan.openings.map(o => o === old ? door : o) : [...plan.openings, door] }
 }
 
@@ -208,6 +209,7 @@ export function resizeCanvas(plan: Plan, width: number, height: number, center: 
   const shift = <T extends Point>(p: T) => ({ ...p, x_cm: p.x_cm + dx, y_cm: p.y_cm + dy })
   return validateShape(plan, {
     ...plan, width_cm: width, height_cm: height,
+    exclusions: plan.exclusions?.map(z=>({...z,x:z.x+dx,y:z.y+dy})),
     staging: plan.staging?.map(item => ({ ...item, x: item.x + dx, y: item.y + dy })),
     rooms: plan.rooms.map(r => ({ ...r, polygon: r.polygon.map(shift) })),
     walls: plan.walls.map(w => ({ ...w, start: shift(w.start), end: shift(w.end) })),
@@ -235,6 +237,7 @@ export function reshape(plan: Plan, moving: Point[], dx: number, dy: number): Pl
   const openings: Opening[] = []
   const walls = plan.walls.flatMap(w => {
     const anchors = [w.start, ...bends(w.start, w.end), w.end]
+    if (w.windows?.length && anchors.length > 2) throw Error('请先移除自定义窗户再折弯该墙。')
     const parts = anchors.slice(1).map((p, i) => ({
       ...w, id: i ? 'bend-' + newLayoutId() : w.id, start: shift(anchors[i]), end: shift(p),
     }))
@@ -325,4 +328,46 @@ export function addBalcony(plan: Plan, run: Run, width: number, depth: number, d
   }))
   const result = { ...next, rooms: [...next.rooms, { id, polygon, is_public: false, name }], walls: [...next.walls, ...rails] }
   return putDoor(result, result.walls.find(w => w.id === wall.id)!, mid, doorWidth, true, undefined, 'sliding')
+}
+
+export function removeCorner(plan: Plan, corner: Point): Plan {
+  const linked = plan.walls.filter(w => same(corner, w.start) || same(corner, w.end))
+  if (linked.length !== 2 || linked.some(w => w.kind === 'railing' || w.windows?.length ||
+    plan.openings.some(o => o.wallId === w.id))) throw Error('仅能移除连接两面普通墙且无门和自定义窗的拐点。')
+  const [start, end] = linked.map(w => same(w.start, corner) ? w.end : w.start)
+  const rooms = plan.rooms.map(r => ({ ...r, polygon: r.polygon.filter(p => !same(p, corner)) }))
+  if (rooms.some(r => r.polygon.length < 3)) throw Error('房间至少需要三个顶点。')
+  return validateShape(plan, { ...plan, rooms, walls: [...plan.walls.filter(w => !linked.includes(w)), { ...linked[0], start, end }] })
+}
+
+export function balconyInfo(plan: Plan, wall: Wall) {
+  if (wall.kind !== 'railing') return
+  const room = plan.rooms.find(r => r.polygon.length === 4 && [wall.start, wall.end].every(p => r.polygon.some(q => same(p,q))))
+  if (!room) return
+  const [a,b,c,d] = room.polygon
+  const rails = plan.walls.filter(w => w.kind === 'railing' && [w.start,w.end].every(p => room.polygon.some(q => same(p,q))))
+  if (rails.length !== 3) return
+  const depth = length(a,b)
+  return {
+    depth,
+    resize(value: number) {
+      if (value < 60 || !Number.isFinite(value)) throw Error('阳台进深至少 60 厘米。')
+      const scale = value / depth - 1
+      const dx = (b.x_cm-a.x_cm)*scale, dy = (b.y_cm-a.y_cm)*scale
+      const {next,shift} = growToFit(plan, [b,c].map(p => ({x_cm:p.x_cm+dx,y_cm:p.y_cm+dy})))
+      return reshape(next,[shift(b),shift(c)],dx,dy)
+    },
+    remove() {
+      if (plan.furniture.some(i=>i.roomId === room.id)) throw Error('请先移走阳台家具。')
+      const openings = plan.openings.filter(o=>{
+        const w=plan.walls.find(w=>w.id===o.wallId)!
+        if (rails.includes(w)) return false
+        if (o.kind !== 'sliding' || !on(a,w.start,w.end) || !on(d,w.start,w.end)) return true
+        const center=(o.start_offset_cm+o.end_offset_cm)/2
+        const offsets=[length(w.start,a),length(w.start,d)]
+        return center<Math.min(...offsets) || center>Math.max(...offsets)
+      })
+      return {...plan, openings, rooms:plan.rooms.filter(r=>r!==room),walls:plan.walls.filter(w=>!rails.includes(w))}
+    },
+  }
 }

@@ -54,7 +54,7 @@ class TelemetryControl:
             cleaned = [*cleaned, covered]
         track = {"pose": pose, "cleanedCells": cleaned, "trace": [*trace, [pose["x"], pose["y"]]]}
         now = timestamp()
-        repo.update("robot_task", task["task_id"], status=state, track=track)
+        repo.update("robot_task", task["task_id"], status=state, track=track, plan={**task["plan"], "lastPoseAt": now})
         device = repo.get("device_instance", task["robot_id"])
         if pose["battery"] != device["current_state"]["battery"]:
             updated = repo.update("device_instance", task["robot_id"], updated_at=now,

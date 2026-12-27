@@ -51,7 +51,7 @@ export function NewHome({ close }: { close: () => void }) {
 export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 'smart'; close: () => void }) {
   const plan = useSmartHomeStore((s) => s.draftPlan)!
   const time = useSmartHomeStore((s) => s.timeOfDay)
-  const { prepareHome, addPartition, envSamples, scenes, envRules, devices } = useSmartHomeStore.getState()
+  const { prepareHome, addPartition, scenes, envRules, devices } = useSmartHomeStore.getState()
   const dialog = useModal()
   const [error, setError] = useState('')
   const [allRooms, setAllRooms] = useState(false)
@@ -60,8 +60,7 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
   const walls = partitions(plan).filter((w) => w.left.id === room.id || w.right.id === room.id)
   const [index, setIndex] = useState(0)
   const wall = walls[index]
-  const linked = wall && (Object.values(envSamples).some((s) => s.roomId === wall.right.id)
-    || [...scenes, ...envRules].some((r) => r.roomId === wall.right.id)
+  const linked = wall && ([...scenes, ...envRules].some((r) => r.roomId === wall.right.id)
     || Object.values(devices).some((d) => !d.furnitureId && d.roomId === wall.right.id))
 
   return (
@@ -75,8 +74,9 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
         event.preventDefault()
         const values = new FormData(event.currentTarget)
         if (smart) {
+          if (values.has('setup') && values.get('policy') === 'rebuild' && !window.confirm('覆盖已有预设的动作和条件？保存户型后生效。')) return
           const codes = values.getAll('kit').map(String)
-          const message = prepareHome({ ...plan, smartSetup: values.has('setup') }, targets.map((r) => r.id), codes)
+          const message = prepareHome({ ...plan, smartSetup: values.has('setup'), setupPolicy: values.get('policy') as 'preserve' | 'rebuild' | 'sensors' }, targets.map((r) => r.id), codes)
           if (message) {
             setError(message)
             return
@@ -119,7 +119,12 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
           </div>
           <div className="glass-well space-y-2 p-3">
             <label className="flex items-center gap-2 font-bold"><input name="setup" type="checkbox" defaultChecked />配置全屋感知与联动</label>
-            <p>为每个房间补齐温湿度、光照和人体传感器。按已有灯、空调和窗帘更新回家、离家、睡眠场景及各房间的自动规则，保留已设阈值和自定义规则。</p>
+            <select className="glass-field w-full" name="policy" aria-label="联动配置策略">
+              <option value="preserve">保留已有规则，仅补齐缺失预设</option>
+              <option value="sensors">只补齐传感器，不修改规则</option>
+              <option value="rebuild">重新生成预设，覆盖预设动作和条件</option>
+            </select>
+            <p>按全屋现有设备配置。自建规则会保留。</p>
           </div>
           <p>优先放回原房间未上图的同类设备。全屋共用一台机器人，停靠在充电桩。应用后可撤销，保存时生效。</p>
         </> : <>
@@ -137,9 +142,9 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
               {wall.hasDoor ? <label>门中心距墙起点 (cm)<input className="glass-field" type="number" name="offset" step="any" required defaultValue={wall.offset} /></label>
                 : <input type="hidden" name="offset" value={wall.offset} />}
             </div>
-            {linked && <p>「{wall.right.name}」仍关联传感器、规则或独立设备。可以移动隔墙，暂不能合并。</p>}
+            {linked && <p>「{wall.right.name}」仍关联规则或独立设备。可以移动隔墙，暂不能合并。</p>}
             <button type="button" disabled={linked} className="glass-btn-secondary" onClick={() => {
-              if (window.confirm(`拆除隔墙，合并到「${wall.left.name}」？合并后仅在两个房间均公开时允许访客访问。`)) {
+              if (window.confirm(`拆除隔墙，合并到「${wall.left.name}」？原房间的模拟传感器也会移除。合并后仅在两个房间均公开时允许访客访问。`)) {
                 addPartition(wall.merged)
                 close()
               }

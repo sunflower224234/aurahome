@@ -463,7 +463,7 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
       wallBlock(cursor, gap.start)
       cursor = gap.end
       if (gap.opening) {
-        const door = buildDoor(wallGroup, gap.opening, thickness, fullHeight, swing, { oak, panel, brass, glass })
+        const door = buildDoor(wallGroup, gap.opening, thickness, fullHeight, gap.opening.direction === "right" ? -1 : gap.opening.direction === "left" ? 1 : swing, { oak, panel, brass, glass })
         doors.set(gap.opening.id, door)
         const lintel = box(wallGroup, plaster, (gap.end - gap.start) / 100, 1, thickness, (gap.start + gap.end) / 200, 0, 0)
         const cap = box(wallGroup, slate, (gap.end - gap.start) / 100, CAP_DEPTH, thickness + 0.002,

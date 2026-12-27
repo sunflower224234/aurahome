@@ -21,7 +21,7 @@ def center(cell: Cell, size: int) -> tuple[float, float]:
     return (col + 0.5) * size, (row + 0.5) * size
 
 
-def open_leaf(plan: Row, wall: Row, line: LineString, begin: float, end: float) -> LineString:
+def open_leaf(plan: Row, wall: Row, line: LineString, begin: float, end: float, direction: str = "auto") -> LineString:
     # Local +X runs along the wall. Three.js rotates it toward local -Z around +Y.
     (x, y), (ex, ey) = line.coords
     u, v = (ex - x) / line.length, (ey - y) / line.length
@@ -34,6 +34,7 @@ def open_leaf(plan: Row, wall: Row, line: LineString, begin: float, end: float) 
         if (any(r.contains(Point(mid.x - 2*v, mid.y + 2*u)) for r in rooms)
                 and not any(r.contains(Point(mid.x + 2*v, mid.y - 2*u)) for r in rooms)):
             swing = -1
+    swing = {"left": 1, "right": -1}.get(direction, swing)
     jamb = min(3.8, (end - begin) * 0.14)
     hinge = line.interpolate(begin + 1.15 * jamb)
     span, angle = end - begin - 2.3 * jamb, radians(82) * swing
@@ -44,18 +45,18 @@ def open_leaf(plan: Row, wall: Row, line: LineString, begin: float, end: float) 
 def wall_segments(plan: Row) -> Iterator[tuple[LineString, float]]:
     for wall in plan["walls"]:
         line = LineString([xy(wall["start"]), xy(wall["end"])])
-        cuts = sorted((o["start_offset_cm"], o["end_offset_cm"], o.get("kind", "swing")) for o in plan["openings"]
+        cuts = sorted((o["start_offset_cm"], o["end_offset_cm"], o.get("kind", "swing"), o.get("direction", "auto")) for o in plan["openings"]
                       if o["wallId"] == wall["id"] and o["is_open"])
         half = max(14, wall["thickness_cm"]) / 2
         start = 0.0
-        for begin, end, kind in cuts:
+        for begin, end, kind, direction in cuts:
             jamb = min(3.8, (end - begin) * 0.14)
             yield LineString([line.interpolate(start), line.interpolate(begin + jamb)]), half + 0.8
             if kind == "sliding":
                 # Left panel slides behind the fixed right panel. The second half stays solid.
                 start = (begin + end) / 2
             else:
-                yield open_leaf(plan, wall, line, begin, end), 3.0
+                yield open_leaf(plan, wall, line, begin, end, direction), 3.0
                 start = end - jamb
         if start < line.length:
             yield LineString([line.interpolate(start), line.interpolate(line.length)]), half
@@ -149,6 +150,8 @@ def rasterize(plan: Row, robot_id: str | None = None) -> tuple[Grid, Cell]:
     if dock is None:
         raise DemoError(422, "INVALID_DOCK", "请在户型上放置充电桩。")
     obstacles = prep(unary_union([
+        *[box(z["x"], z["y"], z["x"]+z["width"], z["y"]+z["height"]).buffer(radius)
+          for z in plan.get("exclusions", [])],
         *[segment.buffer(half_width + radius, quad_segs=16) for segment, half_width in wall_segments(plan)],
         *[decor_body(item).buffer(radius, quad_segs=16) for item in plan.get("staging", [])],
         *[footprint(item).buffer(radius, quad_segs=16) for item in plan["furniture"] if item["blocks_robot"]],
@@ -188,29 +191,49 @@ def rasterize(plan: Row, robot_id: str | None = None) -> tuple[Grid, Cell]:
     return grid, cell
 
 
-def make_paths(plan: Row, target_room: Row | None, robot_id: str | None = None) -> Row:
+def make_paths(plan: Row, target_room: Row | None, robot_id: str | None = None,
+               order: list[int] | None = None, area: Row | None = None) -> Row:
     grid, dock = rasterize(plan, robot_id)
     reachable = grid.connected(dock)
-    target = reachable
     size = plan["robot_grid_cm"]
-    if target_room is not None:
-        polygon = prep(room_polygon(target_room))
-        target = {cell for cell in reachable if polygon.covers(Point(center(cell, size)))}
-    if not target:
-        raise DemoError(422, "NO_REACHABLE_TARGET", "充电桩无法到达目标区域。")
+    rooms = {r["id"]: r for r in plan["rooms"]}
+    if target_room and order or order and len(set(order)) != len(order):
+        raise DemoError(422, "INVALID_GEOMETRY", "房间顺序重复或与单间任务冲突。")
+    order = order or ([target_room["id"]] if target_room else [])
+    candidates = reachable
+    if area:
+        x, y = area["x"], area["y"]
+        bounds = box(x, y, x + area["width"], y + area["height"])
+        if not box(0, 0, plan["width_cm"], plan["height_cm"]).covers(bounds):
+            raise DemoError(422, "INVALID_GEOMETRY", "清扫区域超出户型。")
+        candidates = {cell for cell in reachable if bounds.covers(Point(center(cell, size)))}
+    groups = []
+    for rid in order:
+        if rid not in rooms:
+            raise DemoError(422, "INVALID_GEOMETRY", "目标房间不属于此户型。")
+        polygon = prep(room_polygon(rooms[rid]))
+        groups.append({cell for cell in candidates if polygon.covers(Point(center(cell, size)))})
+    if not groups:
+        groups.append(candidates)
+    if any(not group for group in groups):
+        raise DemoError(422, "NO_REACHABLE_TARGET", "充电桩无法到达一个或多个目标区域。")
+    target = set().union(*groups)
     route = [dock]
-    visited = {dock}
-    for cell in sorted(target, key=lambda cell: (cell[0], cell[1] if cell[0] % 2 == 0 else -cell[1])):
-        if cell in visited:
-            continue
-        # Every target and connector comes from the dock's connected component.
-        connector = grid.astar(route[-1], cell)
-        route.extend(connector[1:])
-        visited.update(connector)
+    visited = set()
+    for group in groups:
+        if route[-1] in group:
+            visited.add(route[-1])
+        for cell in sorted(group, key=lambda cell: (cell[0], cell[1] if cell[0] % 2 == 0 else -cell[1])):
+            if cell in visited:
+                continue
+            connector = grid.astar(route[-1], cell)
+            route.extend(connector[1:])
+            visited.update(group.intersection(connector))
     return {
         "grid": grid.payload(size, robot_radius(plan, robot_id)), "dockCell": list(dock),
         "coveragePath": [list(cell) for cell in route],
         "returnPath": [list(cell) for cell in grid.astar(route[-1], dock)],
         "reachableTargetCellCount": len(target), "targetCells": [list(cell) for cell in sorted(target)],
         "dockTheta": plan["dock"]["rot_deg"],
+        **({"targetGroups": [[list(c) for c in sorted(group)] for group in groups]} if len(groups) > 1 else {}),
     }

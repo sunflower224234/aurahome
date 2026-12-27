@@ -1,3 +1,4 @@
+import { HomeManager } from './features/devices/HomeManager'
 import { useEffect, useRef, useState } from 'react'
 import {
   Bot,
@@ -37,6 +38,7 @@ const ACCOUNT_ACTIONS = [
   { id: 'add', text: '新增设备类型', Icon: Plus },
   { id: 'export', text: '导出家具配置', Icon: Download },
   { id: 'import', text: '导入家具配置', Icon: Upload },
+  { id: 'manage', text: '户型与家具库', Icon: Layers },
   { id: 'blank', text: '新建空白户型', Icon: Layers },
 ] as const
 
@@ -92,6 +94,7 @@ function Workspace({ user }: { user: UserProfile }) {
 
   const [newHome, setNewHome] = useState(false)
   const openNewHome = () => setNewHome(true)
+  const [manage,setManage] = useState(false)
   const [addTypeOpen, setAddTypeOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -226,6 +229,7 @@ function Workspace({ user }: { user: UserProfile }) {
                       setAccountOpen(false)
                       accountButtonRef.current?.focus()
                       if (id === 'add') setAddTypeOpen(true)
+                      else if (id === 'manage') setManage(true)
                       else if (id === 'export') void exportFloorplanJson()
                       else if (id === 'import') fileInputRef.current?.click()
                       else openNewHome()
@@ -323,6 +327,7 @@ function Workspace({ user }: { user: UserProfile }) {
 
       {logsOpen && role !== 'guest' && <SystemLogsDrawer />}
       {newHome && <NewHome close={() => setNewHome(false)} />}
+      {manage && <HomeManager close={() => setManage(false)} />}
       {addTypeOpen && <AddDeviceTypeModal onClose={() => setAddTypeOpen(false)} />}
 
       <div role="status" className="home-toast">

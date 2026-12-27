@@ -286,7 +286,7 @@ export function Door({
           listening={false}
           sceneFunc={(context, shape) => {
             context.beginPath()
-            context.arc(0, 0, span, -Math.PI / 2, 0)
+            context.arc(0, 0, span, opening.direction === 'right' ? Math.PI/2 : -Math.PI/2, 0, opening.direction === 'right')
             context.strokeShape(shape)
           }}
         />
@@ -297,7 +297,7 @@ export function Door({
           sceneFunc={(context, shape) => {
             context.beginPath()
             context.moveTo(0, 0)
-            context.lineTo(opening.is_open ? 0 : span, opening.is_open ? -span : 0)
+            context.lineTo(opening.is_open ? 0 : span, opening.is_open ? (opening.direction === 'right' ? span : -span) : 0)
             context.strokeShape(shape)
           }}
         />

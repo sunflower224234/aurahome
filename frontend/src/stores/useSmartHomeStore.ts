@@ -140,7 +140,7 @@ interface SmartHomeState {
     sensor?: { sensorId: string; value?: boolean | number; offline?: boolean }
   }) => Promise<void>
   saveRule: (rule: RuleDraft) => Promise<string | void>
-  planRobotClean: (targetRoomId?: number | null) => Promise<void>
+  planRobotClean: (targetRoomId?: number | null, selection?: import('../types/smarthome').Selection) => Promise<void>
   startRobotClean: (wholeHome?: boolean) => Promise<void>
   setRobotPaused: (paused: boolean) => Promise<void>
   stopRobotClean: () => Promise<void>
@@ -344,7 +344,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       floorplan: saved, draftPlan: saved, draftHistory: [], redoHistory: [], dirty: false, robotPlan: null,
       filterRoomId: null,
     }))
-    if (plan.smartSetup || bindings.length || detach.length) {
+    if (plan.smartSetup || bindings.length || detach.length || plan.rooms.length !== floorplan!.rooms.length) {
       await get().bootstrap()
       if (version !== sessionVersion || get().loadFailed) return false
     }
@@ -1049,7 +1049,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
     },
 
-    planRobotClean: async (targetRoomId = null) => {
+    planRobotClean: async (targetRoomId = null, selection) => {
       if (get().role === 'guest') return
       const plan = get().floorplan
       const robot = Object.values(get().devices).find((d) => d.type_code === 'robot')
@@ -1059,7 +1059,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
       const request = sessionVersion
       try {
-        const res = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId)
+        const res = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId, selection)
         if (request !== sessionVersion) return
         set({ robotPlan: res, rightTab: 'robot' })
         get().pushToast('success', `清扫路线已准备好`)
@@ -1090,9 +1090,9 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         let currentPlan = get().robotPlan
         const usedTask = pose?.taskId !== undefined && pose.taskId === currentPlan?.taskId
         if (!currentPlan || usedTask || currentPlan.floorPlanId !== plan.id || currentPlan.plan_revision !== plan.plan_revision
-          || (wholeHome && currentPlan.targetRoomId !== null)) {
+          || (wholeHome && (currentPlan.targetRoomId !== null || currentPlan.selection))) {
           const targetRoomId = wholeHome ? null : currentPlan?.targetRoomId ?? null
-          currentPlan = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId)
+          currentPlan = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId, wholeHome ? undefined : currentPlan?.selection)
           if (request !== sessionVersion) return
           set({ robotPlan: currentPlan })
         }

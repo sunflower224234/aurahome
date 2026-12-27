@@ -13,6 +13,7 @@ from ..strategy.contracts import (
     FloorplanSave, FurnitureImport, FurnitureWrite, Login, ResetDemo, RobotPlan, RobotStart, RoomCreate, SceneRule,
 )
 from ..strategy.demo import Demo
+from ..strategy import archive, household
 from ..strategy.errors import DemoError
 from ..strategy.permissions import Actor, unauthorized
 
@@ -57,7 +58,7 @@ async def demo_error(_: Request, error: DemoError) -> JSONResponse:
 async def request_error(request: Request, error: RequestValidationError) -> JSONResponse:
     fields = [{"field": list(item["loc"]), "message": item["msg"]} for item in error.errors()]
     geometry = request.url.path.split("/")[2:3] in (["floorplans"], ["furniture"], ["rooms"])
-    code = "INVALID_GEOMETRY" if geometry and request.method in ("POST", "PUT") else "VALIDATION_ERROR"
+    code = "INVALID_GEOMETRY" if geometry and "/jobs" not in request.url.path and request.method in ("POST", "PUT") else "VALIDATION_ERROR"
     return JSONResponse({"error": {"code": code, "message": "请求字段不符合接口契约。",
                                    "details": {"fields": fields}}}, status_code=422)
 
@@ -401,3 +402,79 @@ async def return_task(robot_id: str, app: App, actor: Current) -> dict:
 @http.get("/robots/{robot_id}/trajectory")
 async def trajectory(robot_id: str, app: App, actor: Current, taskId: str | None = None) -> dict:
     return app.robots.trajectory(actor.role, robot_id, taskId)
+
+
+@http.get("/floorplans/{plan_id}/mode")
+async def current_mode(plan_id: int, app: App, actor: Current) -> dict:
+    return app.automation.mode(actor, plan_id)
+
+
+@http.delete("/floorplans/{plan_id}/mode")
+async def exit_mode(plan_id: int, app: App, actor: Current) -> dict:
+    return app.automation.mode(actor, plan_id, clear=True)
+
+
+@http.get("/floorplans/{plan_id}/backup")
+async def backup(plan_id: int, app: App, actor: Current) -> dict:
+    return archive.export_home(app, actor, plan_id)
+
+
+@http.post("/restore", status_code=201)
+async def restore(body: archive.Archive, app: App, actor: Current) -> dict:
+    return archive.restore_home(app, actor, body)
+
+
+@http.delete("/floorplans/{plan_id}", status_code=204)
+async def remove_home(plan_id: int, plan_revision: int, app: App, actor: Current) -> None:
+    archive.delete_home(app, actor, plan_id, plan_revision)
+
+
+@http.delete("/furniture-types/{code}", status_code=204)
+async def remove_type(code: str, app: App, actor: Current) -> None:
+    app.devices.delete_type(actor, code)
+
+
+@http.get("/robots/{robot_id}/history")
+async def cleaning_history(robot_id: str, app: App, actor: Current) -> list:
+    return app.robots.history(actor.role, robot_id)
+
+
+@http.get("/floorplans/{plan_id}/jobs")
+async def list_jobs(plan_id: int, app: App, actor: Current) -> list:
+    return household.manage_jobs(app, actor, plan_id)
+
+
+@http.post("/floorplans/{plan_id}/jobs")
+async def add_job(plan_id: int, body: household.Job, app: App, actor: Current) -> list:
+    return household.manage_jobs(app, actor, plan_id, body)
+
+
+@http.put("/floorplans/{plan_id}/jobs/{job_id}")
+async def update_job(plan_id: int, job_id: int, body: household.Job, app: App, actor: Current) -> list:
+    return household.manage_jobs(app, actor, plan_id, body, job_id)
+
+
+@http.delete("/floorplans/{plan_id}/jobs/{job_id}")
+async def delete_job(plan_id: int, job_id: int, app: App, actor: Current) -> list:
+    return household.manage_jobs(app, actor, plan_id, job_id=job_id)
+
+
+@http.get("/floorplans/{plan_id}/energy")
+async def consumption(plan_id: int, app: App, actor: Current) -> dict:
+    return household.energy(app, actor, plan_id)
+
+
+@http.put("/devices/{device_id}/watts")
+async def watts(device_id: str, body: household.Rating, app: App, actor: Current) -> dict:
+    return household.set_rating(app, actor, device_id, body.watts)
+
+
+@http.get("/floorplans/{plan_id}/previous")
+async def previous_layout(plan_id: int, app: App, actor: Current) -> dict:
+    if actor.role != "admin":
+        archive.denied()
+    with app.store.transaction() as repo:
+        last = repo.get("previous_layout", plan_id)
+        if not last:
+            raise DemoError(404, "NO_HISTORY", "尚未保存过户型修改。")
+        return last["archive"]

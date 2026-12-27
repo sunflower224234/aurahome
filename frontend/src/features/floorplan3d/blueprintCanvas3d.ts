@@ -645,14 +645,14 @@ function drawBlueprintCanvas(
         ctx.lineWidth = 1.6
         ctx.setLineDash([5, 4])
         ctx.beginPath()
-        ctx.arc(gx, 0, gw, -Math.PI / 2, 0)
+        ctx.arc(gx, 0, gw, gap.opening.direction === 'right' ? Math.PI/2 : -Math.PI/2, 0, gap.opening.direction === 'right')
         ctx.stroke()
         ctx.setLineDash([])
         ctx.strokeStyle = theme.accent
         ctx.lineWidth = 2.4
         ctx.beginPath()
         ctx.moveTo(gx, 0)
-        if (gap.opening.is_open) ctx.lineTo(gx, -gw)
+        if (gap.opening.is_open) ctx.lineTo(gx, gap.opening.direction === 'right' ? gw : -gw)
         else ctx.lineTo(gx + gw, 0)
         ctx.stroke()
         ctx.restore()
