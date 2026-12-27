@@ -105,17 +105,12 @@ class Demo:
     def get_state_snapshot(self, role: str) -> Row:
         with self.store.transaction() as repo:
             context = repo.get("demo_context", 1)
-            tracks: dict[str, Row] = {}
-            if role != "guest":
-                for task in sorted((task for task in repo.list("robot_task") if task["track"] is not None),
-                                   key=lambda task: task["started_at"]):
-                    tracks[task["robot_id"]] = task["track"]
             return {
                 "seq": repo.get("stream_head", 1)["seq"],
                 "devices": [project_device(device) for device in repo.list("device_instance")
                             if may_see_device(repo, role, device)],
                 "envSamples": self.automation.environment_payload(repo, context, role)["envSamples"],
-                "robotTracks": list(tracks.values()),
+                "robotTracks": [] if role == "guest" else repo.latest_robot_tracks(),
             }
 
     async def subscribe_state(self, token: str | None, cursor: int) -> AsyncIterator[Row]:

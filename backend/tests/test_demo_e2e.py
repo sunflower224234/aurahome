@@ -1063,3 +1063,17 @@ def test_sample_pruning_preserves_latest_and_respects_limit(client):
         assert repo.prune_samples(cutoff, 500) == 1
         assert repo.prune_samples(cutoff, 500) == 0
         assert [s["value"] for s in repo.list("env_sample", sensor_id="retired")] == [3]
+
+
+def test_snapshot_and_trajectory_choose_same_latest_started_task(client):
+    tasks = [expect(new_plan(client), 201) for _ in range(3)]
+    started = "2026-01-01T00:00:00Z"
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for task in tasks[:2]:
+            repo.update("robot_task", task["taskId"], status="completed", started_at=started,
+                        track={"pose": {"taskId": task["taskId"]}, "trace": [], "cleanedCells": []})
+    latest = expect(client.get(f"{ROBOT}/trajectory"))
+    assert latest["pose"]["taskId"] == max(task["taskId"] for task in tasks[:2])
+    assert expect(client.get("/api/state/snapshot"))["robotTracks"] == [latest]
+    login(client, "guest")
+    assert expect(client.get("/api/state/snapshot"))["robotTracks"] == []
