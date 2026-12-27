@@ -77,5 +77,5 @@ test('polling discovers rules changed by another user before requesting history'
   const logs = t.mock.method(api, 'getEnvLogs', async () => [])
   await store.getState().refreshLogsAndRuns(true)
   assert.deepEqual(store.getState().envRules, [added])
-  assert.deepEqual(logs.mock.calls[0].arguments[0], [2])
+  assert.deepEqual(logs.mock.calls[0].arguments, [[2], 101])
 })

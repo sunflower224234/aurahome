@@ -1105,3 +1105,14 @@ def test_scene_history_filters_before_limit_and_keeps_legacy_listing(client):
     assert client.get(url + "?limit=0").status_code == 422
     login(client, "guest")
     error(client.get(url + "?sceneId=1&limit=1"), 403, "FORBIDDEN")
+
+
+def test_env_logs_use_recorded_room_before_limit_and_keep_global_entries(client):
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for room_id in [101, None, 102, 102]:
+            repo.add("env_log", rule_id=77, room_id=room_id, revision=1,
+                     logged_at="2026-01-01T00:00:00Z", decision={"status": "skipped"})
+    path = "/api/env/logs?limit=2&ruleId=77"
+    assert [row["roomId"] for row in expect(client.get(path))] == [102, 102]
+    assert [row["roomId"] for row in expect(client.get(path + "&roomId=101"))] == [None, 101]
+    assert client.get(path + "&roomId=0").status_code == 422

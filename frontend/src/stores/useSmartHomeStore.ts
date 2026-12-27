@@ -764,7 +764,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           const active = envRoomId !== null && sensed.has(envRoomId)
             ? envRoomId : floorplan?.rooms.find((room) => sensed.has(room.id))?.id
           const visible = envRules.filter((rule) => rule.roomId === active || rule.roomId === null)
-          const envLogs = await api.getEnvLogs(visible.map((r) => r.id))
+          const envLogs = await api.getEnvLogs(visible.map((r) => r.id), active)
           if (!current()) return
           set({ envLogs, envRules })
         }

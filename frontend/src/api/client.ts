@@ -79,10 +79,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 // Keep requests small even for a large set of rules. Select the newest rows across batches.
 async function recentHistory<T>(
   path: string, key: 'ruleId' | 'sceneId', ids: number[], limit: number, newest: (a: T, b: T) => number,
+  roomId?: number,
 ): Promise<T[]> {
   const batches: Promise<T[]>[] = []
   for (let start = 0; start < ids.length; start += 100) {
     const params = new URLSearchParams({ limit: String(limit) })
+    if (roomId !== undefined) params.set('roomId', String(roomId))
     for (const id of ids.slice(start, start + 100)) params.append(key, String(id))
     batches.push(request<T[]>(`${path}?${params}`))
   }
@@ -175,7 +177,8 @@ export const api = {
       method: rule.id ? 'PUT' : 'POST', body: JSON.stringify(rule),
     })
   },
-  getEnvLogs: (ids: number[]) => recentHistory<EnvLogItem>('/api/env/logs', 'ruleId', ids, 6, (a, b) => b.id - a.id),
+  getEnvLogs: (ids: number[], roomId?: number) =>
+    recentHistory<EnvLogItem>('/api/env/logs', 'ruleId', ids, 6, (a, b) => b.id - a.id, roomId),
 
   updateEnvContext: (body: {
     season?: Season

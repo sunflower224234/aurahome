@@ -364,8 +364,10 @@ async def delete_env_rule(rule_id: int, app: App, actor: Current) -> None:
 
 
 @http.get("/env/logs")
-async def env_logs(app: App, actor: Current, ruleId: IdFilters = None, limit: Limit = 100) -> list:
-    return app.automation.environment_logs(actor.role, ruleId, limit)
+async def env_logs(
+    app: App, actor: Current, ruleId: IdFilters = None, limit: Limit = 100, roomId: PositiveFilter = None,
+) -> list:
+    return app.automation.environment_logs(actor.role, ruleId, limit, roomId)
 
 
 @http.post("/robots/{robot_id}/plan", status_code=201)
