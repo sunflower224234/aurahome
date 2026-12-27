@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from sqlalchemy import create_engine, delete, event, func, or_, select
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -130,8 +131,10 @@ class SqlRepository:
 
 
 class SqlStore:
-    def __init__(self, url: str, event_limit: int = 2048, notify: Callable[[], None] | None = None):
+    def __init__(self, url: str | URL, event_limit: int = 2048, notify: Callable[[], None] | None = None):
         options = {"poolclass": StaticPool} if url in {"sqlite://", "sqlite:///:memory:"} else {}
+        if isinstance(url, URL) and url.drivername == "mysql+pymysql":
+            options = {"pool_pre_ping": True, "connect_args": {"connect_timeout": 2, "read_timeout": 5}}
         self.engine = create_engine(url, **options)
         self.sqlite = self.engine.dialect.name == "sqlite"
         self.event_limit = event_limit

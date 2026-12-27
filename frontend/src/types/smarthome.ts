@@ -160,7 +160,7 @@ export interface RobotPose {
   y: number
   theta: number
   battery: number
-  state: 'cleaning' | 'returning' | 'charging' | 'completed' | 'failed'
+  state: 'cleaning' | 'returning' | 'charging' | 'paused' | 'cancelled' | 'completed' | 'failed'
   coveredCell: [number, number] | null
 }
 

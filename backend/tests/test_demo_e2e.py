@@ -197,7 +197,7 @@ def test_full_blank_reset_geometry_and_atomic_furniture_import(client):
     served = expect(client.get("/api/floorplans/1"))
     shape = example("01-floorplan-snapshot.json")["successExample"]["response"]
     assert set(served) == set(shape)
-    assert served["name"] == "三口之家 110㎡ 演示户型"
+    assert served["name"] == "三口之家 68㎡ 演示户型"
     assert [room["id"] for room in served["rooms"]] == [101, 102, 103]
     cursor = expect(client.get("/api/state/snapshot"))["seq"]
     assert expect(client.post("/api/demo/reset", json={"preset": "blank"})) == {"preset": "blank"}
@@ -743,7 +743,7 @@ def test_e2_open_closed_doors_path_contract_and_active_map_lock(client):
     assert trace["pose"]["state"] == "cleaning" and trace["pose"]["plan_revision"] == 2
     error(client.put("/api/floorplans/1", json=changed), 409, "PLAN_LOCKED")
     error(client.delete("/api/furniture/209", params={"plan_revision": 2}), 409, "PLAN_LOCKED")
-    assert expect(client.post(f"{ROBOT}/stop"))["pose"]["state"] == "completed"
+    assert expect(client.post(f"{ROBOT}/stop"))["pose"]["state"] == "cancelled"
     assert expect(client.put("/api/floorplans/1", json=changed))["plan_revision"] == 3
 
 
@@ -762,12 +762,14 @@ def test_e2_low_battery_returns_charges_and_unlocks(database_url):
                     if seen[-1]["state"] == "charging":
                         floor = expect(client.get("/api/floorplans/1"))
                         error(client.put("/api/floorplans/1", json=floor), 409, "PLAN_LOCKED")
-                    if seen[-1]["state"] == "completed":
+                    if seen[-1]["state"] == "cleaning" and any(p["state"] == "charging" for p in seen):
                         break
         assert [pose["stepIndex"] for pose in seen] == list(range(len(seen)))
-        assert list(dict.fromkeys(pose["state"] for pose in seen)) == ["cleaning", "returning", "charging", "completed"]
+        assert list(dict.fromkeys(pose["state"] for pose in seen)) == ["cleaning", "returning", "charging"]
+        assert seen[-1]["state"] == "cleaning" and seen[-1]["battery"] == 100
+        expect(client.post(f"{ROBOT}/stop"))
         track = expect(client.get(f"{ROBOT}/trajectory"))
-        assert track["pose"]["battery"] == 100 and track["trace"][-1] == [60, 60]
+        assert track["pose"]["state"] == "cancelled" and [60, 60] in track["trace"][1:]
         assert 0 < len(track["cleanedCells"]) < plan["reachableTargetCellCount"]
         assert expect(client.get("/api/state/snapshot"))["robotTracks"] == [track]
         assert expect(client.put("/api/floorplans/1", json=floor))["plan_revision"] == 2
@@ -808,7 +810,7 @@ def test_e2_complete_coverage_then_manual_recall(client):
     wait_for(lambda: latest_track()["pose"]["stepIndex"] >= 1)
     recalled = expect(client.post(f"{ROBOT}/return"), 202)
     assert recalled["pose"]["state"] == "returning"
-    wait_for(lambda: latest_track()["pose"]["state"] == "completed")
+    wait_for(lambda: latest_track()["pose"]["state"] == "cancelled")
     assert latest_track()["trace"][-1] == [20, 20]
     assert len(latest_track()["cleanedCells"]) < 6
 

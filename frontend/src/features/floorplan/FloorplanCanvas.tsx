@@ -405,7 +405,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   const currentRobotPlan = robotPlan?.floorPlanId === plan.id && robotPlan.plan_revision === plan.plan_revision ? robotPlan : null
   const robotState = activeRobotTrack?.pose.state
   const robotRunning = robotState === 'cleaning' || robotState === 'returning'
-  const isRobotLocked = robotStarting || robotRunning || robotState === 'charging'
+  const isRobotLocked = robotStarting || robotRunning || robotState === 'charging' || robotState === 'paused'
   const cleanedCells = activeRobotTrack?.cleanedCells ?? []
   const trace = activeRobotTrack?.trace ?? []
   const hasOverlay = role !== 'guest' && (cleanedCells.length > 0 || trace.length > 1 || currentRobotPlan !== null)
@@ -503,7 +503,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
     <FurnishTray rooms={plan.rooms} disabled={editLocked} onOpenAddType={onOpenAddType} />
   ) : (
     <div className="sandtable-controls">
-      <SceneDock hasOverlay={hasOverlay} showOverlay={showOverlay} robotRunning={robotRunning || robotState === 'charging'} />
+      <SceneDock hasOverlay={hasOverlay} showOverlay={showOverlay} robotRunning={robotRunning || robotState === 'charging' || robotState === 'paused'} />
       {stagePhase === '3d' && (
         <div className={CAPSULE + ' camera-presets'} role="group" aria-label="视角">
           {presets.map(({ id, label }) => (
@@ -875,7 +875,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
                 onDeleteFurniture={(id) => void removeFurniture(id)}
                 onToggleRobot={() => {
                   setRightTab('robot')
-                  if (robotRunning || robotState === 'charging') void stopRobotClean()
+                  if (robotRunning || robotState === 'charging' || robotState === 'paused') void stopRobotClean()
                   else void startRobotClean(true)
                 }}
                 onFollowRobotChange={setFollowRobot}

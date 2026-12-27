@@ -16,6 +16,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
+import { api } from './api/client'
 import { P3RBackdrop } from './components/P3RBackdrop'
 import { P3RTransitionStage } from './components/P3RTransitionStage'
 import { AuthSplash, LoginScreen } from './features/auth/LoginScreen'
@@ -96,6 +97,15 @@ function Workspace({ user }: { user: UserProfile }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const accountMenuRef = useRef<HTMLDivElement>(null)
   const accountButtonRef = useRef<HTMLButtonElement>(null)
+  const [database, setDatabase] = useState('')
+  useEffect(() => {
+    if (wsStatus !== 'connected') return
+    let current = true
+    api.getDatabase().then(({ database: db }) => {
+      if (current) setDatabase(db.engine === 'mysql' ? 'MySQL' : db.fallback ? 'SQLite（备用）' : 'SQLite')
+    }).catch(() => { if (current) setDatabase('') })
+    return () => { current = false }
+  }, [wsStatus])
   const toast = toasts.at(-1)
   const tabMeta = TAB_WATERMARK[rightTab]
 
@@ -205,6 +215,7 @@ function Workspace({ user }: { user: UserProfile }) {
                 <header>
                   <strong>{user.displayName}</strong>
                   <span>@{user.username}</span>
+                  {database && wsStatus === 'connected' && <span>数据库 · {database}</span>}
                 </header>
                 {role === 'admin' && ACCOUNT_ACTIONS.map(({ id, text, Icon }) => (
                   <button

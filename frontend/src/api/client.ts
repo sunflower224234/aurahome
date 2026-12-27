@@ -77,6 +77,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  getDatabase: () => request<{ database: { engine: 'mysql' | 'sqlite'; fallback: boolean } }>('/api/health?details=true'),
   me: () => request<Omit<AuthSession, 'token'> & { authenticated: true }>('/api/auth/me'),
   login: (username: string, password: string) =>
     request<AuthSession>(LOGIN_PATH, {
@@ -183,6 +184,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ taskId, plan_revision }),
     }),
+  setRobotPaused: (robotId: string, paused: boolean) =>
+    request<RobotTrack>(`/api/robots/${encodeURIComponent(robotId)}/${paused ? 'pause' : 'resume'}`, { method: 'POST' }),
   stopRobot: (robotId: string) =>
     request<RobotTrack>(`/api/robots/${encodeURIComponent(robotId)}/stop`, { method: 'POST' }),
   returnRobot: (robotId: string) =>

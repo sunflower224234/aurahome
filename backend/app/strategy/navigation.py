@@ -54,11 +54,15 @@ class Grid:
                 yield adjacent
 
     def connected(self, start: Cell) -> set[Cell]:
-        visited, queue = {start}, deque([start])
+        return set(self.distances(start))
+
+    def distances(self, start: Cell) -> dict[Cell, int]:
+        visited, queue = {start: 0}, deque([start])
         while queue:
-            for adjacent in self.neighbors(queue.popleft()):
+            current = queue.popleft()
+            for adjacent in self.neighbors(current):
                 if adjacent not in visited:
-                    visited.add(adjacent)
+                    visited[adjacent] = visited[current] + 1
                     queue.append(adjacent)
         return visited
 
@@ -107,10 +111,17 @@ def rasterize(plan: Row) -> tuple[Grid, Cell]:
     ]))
     safe = box(ROBOT_RADIUS, ROBOT_RADIUS, width - ROBOT_RADIUS, height - ROBOT_RADIUS)
 
+    # Shared room edges are traversable unless a physical wall blocks them.
+    rooms = plan.get("rooms", [])
+    if rooms:
+        area = unary_union([room_polygon(room) for room in rooms])
+        safe = safe.intersection(area.buffer(-ROBOT_RADIUS))
+    walkable = prep(safe)
+
     def open_point(cell: Cell) -> bool:
         point = Point(center(cell, size))
         return (width >= 2 * ROBOT_RADIUS and height >= 2 * ROBOT_RADIUS
-                and safe.covers(point) and not obstacles.intersects(point))
+                and walkable.covers(point) and not obstacles.intersects(point))
 
     grid = Grid([[int(not open_point((row, col))) for col in range(cols)] for row in range(rows)])
     for row in range(rows):
@@ -119,12 +130,16 @@ def rasterize(plan: Row) -> tuple[Grid, Cell]:
                 continue
             cell = (row, col)
             for adjacent in grid.neighbors(cell):
-                if adjacent > cell and obstacles.intersects(LineString([center(cell, size), center(adjacent, size)])):
-                    grid.blocked_edges.add((cell, adjacent))
+                if adjacent > cell:
+                    edge = LineString([center(cell, size), center(adjacent, size)])
+                    if obstacles.intersects(edge) or not walkable.covers(edge):
+                        grid.blocked_edges.add((cell, adjacent))
     x, y = xy(dock)
     cell = (int(y // size), int(x // size))
     if (not 0 <= cell[0] < rows or not 0 <= cell[1] < cols or grid.occupancy[cell[0]][cell[1]]
-            or not safe.covers(Point(x, y)) or obstacles.intersects(LineString([(x, y), center(cell, size)]))):
+            or not walkable.covers(Point(x, y))
+            or (center(cell, size) != (x, y) and not walkable.covers(LineString([(x, y), center(cell, size)])))
+            or obstacles.intersects(LineString([(x, y), center(cell, size)]))):
         raise DemoError(422, "INVALID_DOCK", "充电桩或停靠通道被障碍阻挡。")
     return grid, cell
 

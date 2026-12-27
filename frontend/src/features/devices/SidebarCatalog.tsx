@@ -58,7 +58,7 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
     if (type_code !== 'robot') return current_state.power === true
     const pose = robotTracks[deviceId]?.pose
     return pose?.floorPlanId === floorplan?.id && pose?.plan_revision === floorplan?.plan_revision
-      && (pose?.state === 'cleaning' || pose?.state === 'returning' || pose?.state === 'charging')
+      && (pose?.state === 'cleaning' || pose?.state === 'returning' || pose?.state === 'charging' || pose?.state === 'paused')
   }
   const runningCount = deviceList.filter((device) => device.online_status === 'online' && isDeviceOn(device)).length
 

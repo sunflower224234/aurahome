@@ -65,7 +65,7 @@ def seed_floorplan(repo: Repository, defaults: dict, now: str) -> None:
         door("door-bedroom", "wall-bedroom", 100, 220),
         door("door-study", "wall-study", 100, 220),
     ]
-    repo.add("floor_plan", id=1, name="三口之家 110㎡ 演示户型", plan_revision=1,
+    repo.add("floor_plan", id=1, name="三口之家 68㎡ 演示户型", plan_revision=1,
              width_cm=1000, height_cm=680, edit_grid_cm=20, robot_grid_cm=40,
              walls_and_openings_json={"walls": walls, "openings": openings},
              dock_pose_json={"id": "dock-01", **point(60, 60), "rot_deg": 0})

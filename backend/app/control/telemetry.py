@@ -1,7 +1,7 @@
 from collections.abc import Iterable
 
 from ..data.repository import Repository, Row, timestamp
-from ..device.robot import move_battery, step_pose
+from ..device.robot import STEP_COST, move_battery, step_pose
 from ..device.simulators import EnvironmentSimulator
 from .commands import CommandControl
 
@@ -15,6 +15,10 @@ def env_payload(sample: Row) -> Row:
 
 
 class TelemetryControl:
+    @staticmethod
+    def travel_cost(steps: int) -> float:
+        return round(STEP_COST * steps, 2)
+
     @staticmethod
     def valid_sensor_value(metric: str, value: object) -> bool:
         return EnvironmentSimulator.valid_value(metric, value)

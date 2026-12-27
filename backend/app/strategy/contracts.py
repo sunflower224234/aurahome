@@ -14,7 +14,7 @@ Length = Annotated[float, Field(gt=0)]
 Angle = Annotated[float, Field(ge=0, lt=360)]
 Value = bool | int | float | str
 Metric = Literal["temperature", "humidity", "illuminance", "occupancy"]
-ACTIVE = ("cleaning", "returning", "charging")
+ACTIVE = ("cleaning", "returning", "charging", "paused")
 Fault = Literal["offline", "timeout", "timeout_once"]
 
 

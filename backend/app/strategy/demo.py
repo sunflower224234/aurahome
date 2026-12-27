@@ -41,6 +41,10 @@ class Demo:
             if repo.get("demo_context", 1) is None:
                 reset_demo(repo, "full", invalidate=False)
             else:
+                floor = repo.get("floor_plan", 1)
+                if (floor and floor["name"] == "三口之家 110㎡ 演示户型"
+                        and (floor["width_cm"], floor["height_cm"]) == (1000, 680)):
+                    repo.update("floor_plan", 1, name="三口之家 68㎡ 演示户型")
                 for command in repo.list("command_log", status="accepted"):
                     self.settle_command(repo, command, self.control.timeout(), timestamp())
                 self.robots.recover(repo)

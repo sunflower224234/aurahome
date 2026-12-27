@@ -6,6 +6,7 @@ import {
   Droplets,
   Home,
   Map as MapIcon,
+  Pause,
   Play,
   RotateCcw,
   Sparkles,
@@ -339,7 +340,7 @@ export function RobotPanel() {
   const robotPlan = useSmartHomeStore((s) => s.robotPlan)
   const robotTracks = useSmartHomeStore((s) => s.robotTracks)
   const robotStarting = useSmartHomeStore((s) => s.robotStarting)
-  const { planRobotClean, startRobotClean, stopRobotClean, returnRobotToDock } = useSmartHomeStore.getState()
+  const { planRobotClean, startRobotClean, setRobotPaused, stopRobotClean, returnRobotToDock } = useSmartHomeStore.getState()
 
   if (role === 'guest') return <div className="p-4 text-[13px] font-semibold text-(--text-secondary)">访客受限</div>
 
@@ -348,16 +349,16 @@ export function RobotPanel() {
   const track = robotTracks[robotDevice.deviceId]
   const pose = track?.pose.floorPlanId === floorplan.id && track.pose.plan_revision === floorplan.plan_revision ? track.pose : undefined
   const battery = pose ? pose.battery : robotDevice.current_state.battery
-  const isRunning = Boolean(pose && ['cleaning', 'returning', 'charging'].includes(pose.state))
+  const isRunning = Boolean(pose && ['cleaning', 'returning', 'charging', 'paused'].includes(pose.state))
   const preview = robotPlan && robotPlan.taskId !== pose?.taskId && !isRunning
   const reachable = robotPlan && (preview || robotPlan.taskId === pose?.taskId) ? robotPlan.reachableTargetCellCount : 0
   const cleanedCount = pose && !preview ? track.cleanedCells.length : 0
-  const coveragePct = reachable > 0 ? Math.min(100, Math.round((cleanedCount / reachable) * 100)) : 0
+  const coveragePct = reachable > 0 ? Math.min(100, Math.floor((cleanedCount / reachable) * 100)) : 0
   const cell = (cm: number) => Math.floor(cm / floorplan.robot_grid_cm)
   const dock = floorplan.dock
-  const stoppedAway = pose?.state === 'completed' && dock &&
+  const stoppedAway = (pose?.state === 'completed' || pose?.state === 'cancelled') && dock &&
     (cell(pose.x) !== cell(dock.x_cm) || cell(pose.y) !== cell(dock.y_cm))
-  const canRecall = pose?.state === 'cleaning' || stoppedAway
+  const canRecall = pose?.state === 'cleaning' || pose?.state === 'paused' || stoppedAway
 
   return (
     <div className="automation-panel">
@@ -424,6 +425,17 @@ export function RobotPanel() {
           </button>
         </div>
 
+        {(pose?.state === 'cleaning' || pose?.state === 'paused') && (
+          <button
+            type="button"
+            onClick={() => void setRobotPaused(pose.state === 'cleaning')}
+            className="glass-btn-secondary w-full"
+          >
+            {pose.state === 'paused'
+              ? <><Play className="h-3.5 w-3.5" /> 继续清扫</>
+              : <><Pause className="h-3.5 w-3.5" /> 暂停清扫</>}
+          </button>
+        )}
         {isRunning && (
           <button
             type="button"

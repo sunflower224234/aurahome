@@ -45,10 +45,10 @@
 - **统一系统审计日志**：自动记录认证、设备控制、场景执行、环境调节、户型布置、扫地机与系统重置等全链路操作；支持分类筛选、级别过滤、关键词搜索与管理员 JSON 导出。
 
 ### 4. 智能家居核心业务能力（F1–F5 & E1–E2）
-- **配置驱动零代码扩展（F1–F3）**：支持新建房间、户型家具 JSON 导入/导出、完整 110㎡ 演示数据与空白环境一键切换；管理员可通过「新增设备类型」弹窗动态注册新设备及其布尔/整数/数值/枚举能力（含可选 3D `model_url`），前端自动生成控制组件与 3D/2D 渲染。
+- **配置驱动零代码扩展（F1–F3）**：支持新建房间、户型家具 JSON 导入/导出、完整 68㎡ 演示数据与空白环境一键切换；管理员可通过「新增设备类型」弹窗动态注册新设备及其布尔/整数/数值/枚举能力（含可选 3D `model_url`），前端自动生成控制组件与 3D/2D 渲染。
 - **三处状态实时同步与趋势曲线（F4）**：WebSocket 事件流实时驱动 3D/2D 沙盘、左侧设备列表与右侧控制面板同步，并展示设备数值变化曲线。
 - **动态舒适温控与环境策略仲裁（F5 & E1）**：综合季节、室内外温湿度与滞回带自动计算舒适目标温度；支持四类环境传感器（温度/湿度/光照/人体存在）实时模拟、断线降级、光照阈值热更新、四级优先级仲裁及手动接管冷却期让位。
-- **扫地机器人路径规划（E2）**：与户型同源的厘米级栅格建模，实时响应门洞开合与家具障碍（含 `blockedEdges` 防穿墙），支持全屋/单房间牛耕式覆盖清扫、A* 绕障回充、3D/2D 实时轨迹与清扫面渲染，清扫期间自动锁定户型编辑。
+- **扫地机器人路径规划（E2）**：与户型同源的厘米级栅格建模，实时响应门洞开合与家具障碍（含 `blockedEdges` 防穿墙），支持全屋/单房间牛耕式覆盖清扫、A* 绕障回充、3D/2D 实时轨迹与清扫面渲染，清扫、暂停和回充期间锁定户型。支持原地暂停与继续、按最短返程距离预留电量、低电回充后续扫。提前召回或停止会取消未完成任务。
 
 ---
 
@@ -74,7 +74,7 @@ flowchart LR
     API --> STR["策略层 strategy<br/>认证/RBAC · 审计日志 · 温控仲裁 · 牛耕/A*规划"]
     STR --> CTL["控制层 control<br/>指令分发 · 遥测聚合 · 状态广播"]
     CTL --> DEV["设备层 device<br/>空调/灯光/窗帘/机器人仿真器"]
-    STR -. 仓储接口 .-> DATA["数据层 data<br/>SQLAlchemy ORM (SQLite / MySQL 8)"]
+    STR -. 仓储接口 .-> DATA["数据层 data<br/>SQLAlchemy ORM (SQLite / MySQL 8+)"]
     CTL -. 仓储接口 .-> DATA
 ```
 
@@ -101,7 +101,7 @@ aurahome/
 │   │   ├── control/              # 设备指令控制、事件流广播与遥测
 │   │   ├── device/               # 设备仿真与扫地机器人运动仿真
 │   │   └── data/                 # 数据模型、仓储实现与演示数据初始化
-│   └── tests/test_demo_e2e.py    # 22 项端到端自动化验收测试
+│   └── tests/test_demo_e2e.py    # 端到端自动化验收测试
 ├── sql/schema.sql                # MySQL 8 兼容建表脚本（含用户、会话与审计日志表）
 ├── docs/                         # 工程文档（可行性/需求/概要设计、JSON 契约、Word、演示截图与评审 PPT）
 ├── docker-compose.yml            # Docker Compose 一键编排
@@ -116,6 +116,20 @@ aurahome/
 ### 环境要求
 - **Python 3.11+**（后端 FastAPI + SQLAlchemy）
 - **Node.js 20+**（前端 Vite 8 + React 19 + Three.js）
+
+### 数据库选择
+
+本地直接启动即可。首次使用 MySQL 时，先准备一个空的项目专用库，为应用账号授予该库的建表和读写权限。复制 [backend/.env.example](backend/.env.example) 为 `backend/.env`，填入自己的连接地址，再重启后端。环境变量优先于同名文件配置。请勿提交密码。
+
+| DB_MODE | 启动行为 |
+|---|---|
+| auto（默认） | 配置了 MYSQL_URL 时连接目标库并检查服务器版本。支持 MySQL 8.0 及以上版本。连接或认证失败、版本不符时提示并使用 SQLite。未配置时直接用 SQLite。 |
+| mysql | 要求 MYSQL_URL 可用且为 MySQL 8.0 及以上版本，失败则停止启动。 |
+| sqlite | 只用 SQLite，跳过 MySQL 检查。 |
+
+登录后打开右上角账号菜单查看数据库，或请求 `GET /api/health?details=true`。启动时自动建表和初始化空库。连接地址格式错误或建表、初始化失败会报错。启动完成后不会切库。MySQL 与 SQLite 各自保存数据，不会自动复制或合并；需要固定使用同一份数据时请选择固定模式。
+
+本地默认保留 `backend/demo.sqlite3`，Docker Compose 沿用 `backend/smarthome.db`。容器连接宿主机 MySQL 时请使用容器可达的主机名。未指定 DB_MODE 时，原有的 DATABASE_URL 仍固定直连原库；要启用自动选择，请使用 DB_MODE=auto 和 MYSQL_URL，并移除旧 DATABASE_URL。
 
 ### 方式一：Windows 一键启动
 ```powershell
@@ -152,8 +166,9 @@ cd frontend
 npm run build
 npm run lint
 
-# 后端端到端自动化测试（22 项用例）
-python -m pytest backend/tests/test_demo_e2e.py -v
+# 后端端到端自动化测试（含机器人续扫和边界回归）
+cd ..
+python -m pytest backend/tests -v
 ```
 
 ---

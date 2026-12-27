@@ -9,6 +9,7 @@ from shapely.affinity import rotate
 from shapely.geometry import GeometryCollection, LineString, MultiLineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
+from shapely.prepared import prep
 
 from ..control.errors import DemoError
 from ..data.repository import Repository, Row, Store
@@ -191,13 +192,22 @@ def validate_geometry(repo: Repository, data: Row) -> None:
     for (first_id, first), (second_id, second) in combinations(polygons.items(), 2):
         check_room_overlap(first_id, first, second_id, second)
     types = {item["type_code"] for item in repo.list("device_type")}
+    shapes = []
+    wall_bodies = [LineString([xy(w["start"]), xy(w["end"])]).buffer(w["thickness_cm"] / 2)
+                   for w in walls.values()]
+    solid = prep(unary_union(wall_bodies))
     for item in data["furniture"]:
         if item["type_code"] not in types or item["roomId"] not in rooms:
             invalid("家具引用的房间或类型无效。", furnitureId=item["id"])
-        if not bounds.buffer(1e-8).covers(footprint(item)):
-            invalid("旋转后的家具越出图幅。", furnitureId=item["id"])
-        if not polygons[item["roomId"]].covers(Point(xy(item))):
-            invalid("家具中心须位于所属房间。", furnitureId=item["id"])
+        shape = footprint(item)
+        if not polygons[item["roomId"]].buffer(1e-8).covers(shape):
+            invalid("旋转后的家具越出房间。", furnitureId=item["id"])
+        if solid.intersects(shape.buffer(-1e-8)):
+            invalid("家具与墙体或门口重叠。", furnitureId=item["id"])
+        for other, placed in shapes:
+            if shape.intersects(placed) and shape.intersection(placed).area > 1e-8:
+                invalid("家具位置重叠。", furnitureIds=[other["id"], item["id"]])
+        shapes.append((item, shape))
     if data["dock"] is not None and not bounds.covers(Point(xy(data["dock"]))):
         invalid("充电桩越出图幅。")
 
@@ -482,22 +492,17 @@ class FloorplanService:
                 else:
                     batch.append(item)
                     added += 1
-            if body.mode == "preview":
-                return {"added": added, "skipped": skipped, "conflicts": conflicts, "replaced": 0}
             if len(batch) > 200:
                 invalid("导入后物品数量超过 200 件。")
+            validate_geometry(repo, {**current, "furniture": batch})
             changed = [item for i, item in enumerate(batch) if i >= len(current_items) or current_items[i] != item]
-            shapes = [(item, footprint(item)) for item in batch]
-            for item in changed:
-                shape = footprint(item)
-                room = next(r for r in current["rooms"] if r["id"] == item["roomId"])
-                if not room_polygon(room).buffer(1e-8).covers(shape):
-                    invalid(f"「{item['name']}」超出房间边界。")
-                if current["dock"] and shape.intersects(Point(xy(current["dock"])).buffer(40)):
-                    invalid(f"「{item['name']}」占用充电桩。")
-                for other, other_shape in shapes:
-                    if other is not item and shape.intersection(other_shape).area > 1e-8:
-                        invalid(f"「{item['name']}」与「{other['name']}」位置重叠，未导入。")
+            if current["dock"]:
+                clearance = Point(xy(current["dock"])).buffer(40)
+                for item in changed:
+                    if footprint(item).intersects(clearance):
+                        invalid(f"「{item['name']}」占用充电桩。")
+            if body.mode == "preview":
+                return {"added": added, "skipped": skipped, "conflicts": conflicts, "replaced": 0}
             saved = current
             if changed:
                 data = {**current, "furniture": batch}

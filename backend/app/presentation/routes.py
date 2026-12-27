@@ -68,7 +68,9 @@ async def http_error(_: Request, error: HTTPException) -> JSONResponse:
 
 
 @http.get("/health")
-async def health() -> dict:
+async def health(request: Request, details: bool = False) -> dict:
+    if details:
+        return {"status": "ok", "database": request.app.state.database}
     return {"status": "ok"}
 
 
@@ -374,6 +376,16 @@ async def plan_task(robot_id: str, body: RobotPlan, app: App, actor: Current) ->
 @http.post("/robots/{robot_id}/tasks", status_code=202)
 async def start_task(robot_id: str, body: RobotStart, app: App, actor: Current) -> dict:
     return app.robots.start(actor, robot_id, body)
+
+
+@http.post("/robots/{robot_id}/pause")
+async def pause_task(robot_id: str, app: App, actor: Current) -> dict:
+    return app.robots.set_paused(actor, robot_id, True)
+
+
+@http.post("/robots/{robot_id}/resume")
+async def resume_task(robot_id: str, app: App, actor: Current) -> dict:
+    return app.robots.set_paused(actor, robot_id, False)
 
 
 @http.post("/robots/{robot_id}/stop")

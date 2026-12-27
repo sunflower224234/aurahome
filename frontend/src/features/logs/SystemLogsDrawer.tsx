@@ -16,7 +16,7 @@ const actions: Record<string, string> = {
   furniture_place: '放入家具', furniture_update: '调整家具', furniture_delete: '移除家具',
   furniture_import: '导入家具', furniture_export: '导出家具', room_create: '新建房间',
   scene_run: '启动场景', scene_create: '添加场景', scene_update: '更新场景', scene_delete: '删除场景',
-  robot_plan: '规划路线', robot_start: '开始清扫', robot_stop: '停止清扫',
+  robot_plan: '规划路线', robot_start: '开始清扫', robot_stop: '停止清扫', robot_pause: '暂停清扫', robot_resume: '继续清扫',
   robot_return: '返回充电', robot_recall: '返回充电', demo_reset: '重置演示',
   device_type_create: '新增类型', device_type_write: '保存类型', device_create: '添加设备',
   device_delete: '移除设备', env_context_update: '环境设置', env_rule_update: '更新规则',
