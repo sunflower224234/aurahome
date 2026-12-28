@@ -56,7 +56,7 @@ function RuleComposer({ room, rule, close }: Props & { close: () => void }) {
   const title = (rule ? '编辑' : '新建') + (room ? '联动 · ' + room.name : '场景')
   const preset = rule && presetNames.includes(rule.name)
   const valid = rows.every(r => choices[r.index])
-  return <dialog ref={dialog} className="island device-type-sheet layout-settings" data-time={time} aria-label={title} onCancel={close}>
+  return <dialog ref={dialog} className="island device-type-sheet layout-settings composer-sheet" data-time={time} aria-label={title} onCancel={close}>
     <header className="device-type-sheet-header flex items-center justify-between px-5 py-3">
       <h2 className="font-black">{title}</h2>
       <button className="glass-btn-secondary glass-icon-button" aria-label="关闭" onClick={close}><X size={16} /></button>
@@ -94,11 +94,11 @@ function RuleComposer({ room, rule, close }: Props & { close: () => void }) {
         <label>名称<input className="glass-field" name="name" required readOnly={preset} maxLength={120} defaultValue={rule?.name} /></label>
         <label>优先级<input className="glass-field" name="priority" type="number" required defaultValue={rule?.priority ?? 15} /></label>
       </div>
-      {!room && <label>感知房间<select className="glass-field" value={source} onChange={e => setSource(Number(e.target.value))}>
+      {!room && <label className="block">感知房间<select className="glass-field" value={source} onChange={e => setSource(Number(e.target.value))}>
         {rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
       </select></label>}
       {checks.length > 0 && <p>以下条件需同时满足</p>}
-      {checks.map((c, i) => <div key={i} className="glass-well flex items-center gap-2 p-3">
+      {checks.map((c, i) => <div key={i} className="glass-well rule-condition p-3">
         <select className="glass-field min-w-0" aria-label="传感器" value={c.metric} onChange={e => change(i, makeCheck(e.target.value as RuleCondition['metric']))}>
           {Object.entries(metrics).map(([k,v]) => <option key={k} value={k}>{v}</option>)}
         </select>
@@ -131,9 +131,14 @@ function RuleComposer({ room, rule, close }: Props & { close: () => void }) {
       })}
       <button type="button" className="glass-btn-secondary" onClick={() => setRows([...rows,{id:Math.max(...rows.map(r => r.id))+1,index:0,initial:{}}])}><Plus size={14} /> 添加动作</button>
       {error && <p role="alert">{error}</p>}
-      <div className="flex justify-end gap-2">
-        {rule && <button type="button" className="glass-btn-secondary mr-auto" disabled={busy} onClick={async () => {
-          if (!window.confirm('确认删除「'+rule.name+'」？')) return
+      <div className="flex flex-wrap justify-end gap-2">
+        {rule && <button type="button" className="glass-btn-secondary mr-auto" data-tone="danger" disabled={busy} onClick={async () => {
+          const choice = await useSmartHomeStore.getState().ask({
+            title: '删除「' + rule.name + '」？',
+            detail: room ? '删除后不再按这些条件自动调节设备。' : '关联的定时任务也会被删除。',
+            confirm: room ? '删除联动' : '删除场景', danger: true,
+          })
+          if (choice !== 'confirm') return
           setBusy(true)
           try {
             await request('/api/'+(room ? 'env/rules/' : 'scenes/')+rule.id,{method:'DELETE'})

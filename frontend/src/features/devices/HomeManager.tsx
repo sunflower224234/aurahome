@@ -11,7 +11,7 @@ import { symbols } from './symbols'
 
 export function HomeManager({close}:{close:()=>void}) {
   const dialog = useModal()
-  const { floorplan: plan, types, timeOfDay, dirty, switchPlan, bootstrap, pushToast } = useSmartHomeStore.getState()
+  const { floorplan: plan, types, timeOfDay, dirty, ask, switchPlan, bootstrap, pushToast } = useSmartHomeStore.getState()
   const [code,setCode] = useState(types[0]?.type_code)
   const type = types.find(t=>t.type_code === code)
   const [busy,setBusy] = useState(false)
@@ -21,12 +21,15 @@ export function HomeManager({close}:{close:()=>void}) {
     setError('')
     try { await action() } catch(e) { setError(String(e)) } finally { setBusy(false) }
   }
-  async function restore(data: Backup) {
-    if (data.format !== 'homewright-v1') throw Error('请使用完整户型备份文件')
-    const name = window.prompt('新户型名称 · '+data.devices.length+' 台设备，'+data.rules.length+' 条规则',data.layout.name+' 副本')?.trim()
-    if (!name) return
-    data.layout.name = name
-    const created = await request<FloorPlanSnapshot>('/api/restore',{method:'POST',body:JSON.stringify(data)})
+  const [backup, setBackup] = useState<Backup>()
+  function preview(data: Backup) {
+    if (data.format !== 'homewright-v1' || typeof data.layout?.name !== 'string'
+      || !Array.isArray(data.devices) || !Array.isArray(data.rules)) throw Error('请使用完整户型备份文件')
+    setBackup(data)
+  }
+  async function restore(data: Backup, name: string) {
+    const body = { ...data, layout: { ...data.layout, name } }
+    const created = await request<FloorPlanSnapshot>('/api/restore',{method:'POST',body:JSON.stringify(body)})
     close()
     await switchPlan(created.id)
     pushToast('success','已恢复为新户型')
@@ -42,7 +45,21 @@ export function HomeManager({close}:{close:()=>void}) {
       <fieldset className="space-y-3" disabled={busy || dirty}>
         <div className="p3-section-title">{plan?.name ?? '暂无户型'}</div>
         <p>备份布局、设备绑定、类型和联动规则。恢复会新建户型，设备从默认状态启动。历史记录和定时任务不随户型复制。</p>
-        <div className="flex flex-wrap gap-2">
+        {backup ? (
+          <form className="glass-well space-y-3 p-3" onSubmit={(e) => {
+            e.preventDefault()
+            const name = String(new FormData(e.currentTarget).get('name')).trim()
+            if (!name) return setError('请填写户型名称')
+            void work(() => restore(backup, name))
+          }}>
+            <label>新户型名称<input className="glass-field" required maxLength={64} name="name" defaultValue={backup.layout.name + ' 副本'} /></label>
+            <p>{backup.devices.length} 台设备 · {backup.rules.length} 条规则</p>
+            <div className="flex justify-end gap-2">
+              <button className="glass-btn-secondary" type="button" onClick={() => { setBackup(undefined); setError('') }}>取消</button>
+              <button className="glass-btn-primary">创建副本</button>
+            </div>
+          </form>
+        ) : <div className="flex flex-wrap gap-2">
           {plan && <>
             <button className="glass-btn-secondary" onClick={()=>work(async()=>{
               const data = await request<Backup>(url+'/backup')
@@ -52,10 +69,14 @@ export function HomeManager({close}:{close:()=>void}) {
               a.click()
               window.setTimeout(()=>URL.revokeObjectURL(a.href),1000)
             })}>备份户型</button>
-            <button className="glass-btn-secondary" onClick={()=>work(async()=>restore(await request<Backup>(url+'/backup')))}>复制户型</button>
-            <button className="glass-btn-secondary" onClick={()=>work(async()=>restore(await request<Backup>(url+'/previous')))}>恢复上次保存前的户型</button>
+            <button className="glass-btn-secondary" onClick={()=>work(async()=>preview(await request<Backup>(url+'/backup')))}>复制户型</button>
+            <button className="glass-btn-secondary" onClick={()=>work(async()=>preview(await request<Backup>(url+'/previous')))}>恢复上次保存前的户型</button>
             <button className="glass-btn-secondary" onClick={()=>work(async()=>{
-              if (window.prompt('将永久删除此户型、设备、规则和历史。请输入户型名称「'+plan.name+'」确认') !== plan.name) return
+              const choice = await ask({
+                title: '永久删除户型？', detail: '将一并删除户型内的设备、规则和历史记录。此操作无法撤销。',
+                matchName: plan.name, confirm: '永久删除', danger: true,
+              })
+              if (choice !== 'confirm') return
               await request(url+'?plan_revision='+plan.plan_revision,{method:'DELETE'})
               close()
               await bootstrap()
@@ -64,9 +85,9 @@ export function HomeManager({close}:{close:()=>void}) {
           <label className="glass-btn-primary cursor-pointer">恢复备份<input className="hidden" type="file" accept=".json" onChange={e=>{
             const file=e.target.files?.[0]
             e.target.value=''
-            if (file) void work(async()=>restore(JSON.parse(await file.text())))
+            if (file) void work(async()=>preview(JSON.parse(await file.text())))
           }} /></label>
-        </div>
+        </div>}
       </fieldset>
       <div className="p3-section-title">家具库</div>
       <select className="glass-field w-full" value={code} onChange={e=>setCode(e.target.value)}>
@@ -96,7 +117,11 @@ export function HomeManager({close}:{close:()=>void}) {
           </select></label>
           <label>3D 模型地址<input className="glass-field" name="model" defaultValue={type.model_url ?? ''}/></label>
           <button className="glass-btn-secondary" type="button" onClick={()=>work(async()=>{
-            if (!window.confirm('确认删除未使用类型「'+type.display_name+'」？')) return
+            const choice = await ask({
+              title: '删除「' + type.display_name + '」？', detail: '将从家具库移除这个未使用的类型。',
+              confirm: '删除类型', danger: true,
+            })
+            if (choice !== 'confirm') return
             await request('/api/furniture-types/'+encodeURIComponent(code),{method:'DELETE'})
             await bootstrap()
             close()

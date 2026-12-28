@@ -59,7 +59,13 @@ export function WallDetails({plan,close}:{plan:Plan;close:()=>void}) {
       }}>
         <label>进深 cm<input name="size" required type="number" className="glass-field" min={60} defaultValue={Math.round(balcony.depth)}/></label>
         <button className="glass-btn-secondary">调整进深</button>
-        <button type="button" className="glass-btn-secondary" onClick={()=>{ if(window.confirm('拆除空阳台、模拟传感器与连接的推拉门？')) edit(balcony.remove) }}>拆除阳台</button>
+        <button type="button" className="glass-btn-secondary" data-tone="danger" onClick={async () => {
+          const choice = await useSmartHomeStore.getState().ask({
+            title: '拆除空阳台？', detail: '将一并移除阳台的模拟传感器和连接的推拉门。',
+            confirm: '拆除阳台', danger: true,
+          })
+          if (choice === 'confirm') edit(balcony.remove)
+        }}>拆除阳台</button>
       </form> : wall.kind!=='railing' && <>
         <form className="flex flex-wrap gap-2" onSubmit={e=>{
           e.preventDefault()

@@ -13,7 +13,7 @@ const SCENE_BUTTONS = [
 export function SceneDock({ hasOverlay, showOverlay, robotRunning }: { hasOverlay: boolean; showOverlay: boolean; robotRunning: boolean }) {
   const role = useSmartHomeStore((s) => s.role)
   const scenes = useSmartHomeStore((s) => s.scenes)
-  const lastSceneKey = useSmartHomeStore((s) => s.lastSceneKey)
+  const houseMode = useSmartHomeStore((s) => s.houseMode)
   const floorplan = useSmartHomeStore((s) => s.floorplan)
   const devices = useSmartHomeStore((s) => s.devices)
   const robotStarting = useSmartHomeStore((s) => s.robotStarting)
@@ -31,7 +31,7 @@ export function SceneDock({ hasOverlay, showOverlay, robotRunning }: { hasOverla
           <button
             key={key}
             type="button"
-            aria-pressed={lastSceneKey === key}
+            aria-pressed={houseMode === SCENE_NAMES[key]}
             disabled={!scene}
             onClick={(event) => {
               if (!scene) return

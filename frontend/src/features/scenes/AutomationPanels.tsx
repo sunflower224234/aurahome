@@ -2,8 +2,7 @@ import { EnvRuleRow } from './EnvRuleRow'
 import { Household } from './Household'
 import { CleaningTools } from './CleaningTools'
 import { NewRule } from './RuleComposer'
-import { request } from '../../api/client'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   Battery,
   Bot,
@@ -53,28 +52,15 @@ function logReason(reason: string, envRules: RuleItem[]): string {
 }
 
 function ModeBar() {
-  const id = useSmartHomeStore((s) => s.floorplan?.id)
-  const [mode, setMode] = useState('')
-  const { pushToast } = useSmartHomeStore.getState()
-  useEffect(() => {
-    if (!id) return
-    let live = true
-    const refresh = () => request<{mode: string}>(`/api/floorplans/${id}/mode`)
-      .then(r => { if (live) setMode(r.mode) }).catch(() => { if (live) setMode('') })
-    void refresh()
-    const timer = window.setInterval(refresh, 1500)
-    return () => { live = false; clearInterval(timer) }
-  }, [id])
-  if (!id || !mode) return null
-  return <div className="glass-well flex items-center justify-between gap-2 p-3 text-xs">
-    当前 · {mode}
-    {mode !== '日常模式' && <button className="glass-btn-secondary" onClick={async () => {
-      try {
-        const data = await request<{mode: string}>(`/api/floorplans/${id}/mode`, { method: 'DELETE' })
-        setMode(data.mode)
-      } catch (e) { pushToast('error', String(e)) }
-    }}>恢复日常</button>}
-  </div>
+  const mode = useSmartHomeStore((s) => s.houseMode)
+  const clear = useSmartHomeStore((s) => s.clearHouseMode)
+  if (!mode) return null
+  return (
+    <header className="mode-bar">
+      <div><small>HOME MODE</small><strong>{mode}</strong></div>
+      {mode !== '日常模式' && <button type="button" onClick={() => void clear()}>恢复日常</button>}
+    </header>
+  )
 }
 
 export function ScenesPanel() {
@@ -137,9 +123,9 @@ export function ScenesPanel() {
         {!scenes.length ? <p className="text-xs text-(--text-secondary)">暂无场景</p> : (
           <ul className="glass-well automation-list">
             {scenes.map((sc) => (
-              <li key={sc.id} className="flex items-center gap-3 py-3">
+              <li key={sc.id} className="scene-entry flex items-center gap-2 py-3">
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-semibold">{sc.name}</div>
+                  <div title={sc.name} className="truncate text-[13px] font-semibold">{sc.name}</div>
                   <span className="text-xs text-(--text-secondary)">
                     {sc.enabled ? `${sc.actions_config.length} 个动作` : '已停用'}
                   </span>

@@ -20,7 +20,7 @@ import { attachOrigamiClayAndEdges, rangeProgress } from './origamiTransition3d'
 import { createProceduralPbr } from './proceduralPbr'
 import { TIME_OF_DAY_PRESETS, cmToWorld, createArchEnvironment, disposeScene, polygonBounds, roomAt, visibleBounds } from './sceneHelpers'
 
-export type CameraPresetId = 'overview' | 'living' | 'bedroom' | 'study' | 'top'
+type CameraPresetId = 'overview' | number | 'top'
 export type CameraPreset = { id: CameraPresetId; room?: Room }
 export type TransitionMode = 'none' | 'intro' | 'to-3d' | 'to-2d'
 export type TransitionRequest = { id: number; mode: TransitionMode; durationSec: number }
@@ -132,7 +132,7 @@ function cameraDestination(plan: FloorPlanSnapshot, guest: boolean, preset: Came
   const target = cmToWorld(plan, (bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2, preset.room ? 0.34 : 0.40)
   const top = preset.id === 'top'
   const orbit = new THREE.Spherical(1, top ? 0.12 : preset.room ? 0.68 : 0.67,
-    top ? 0 : preset.id === 'bedroom' ? 0.52 : 0.21)
+    top ? 0 : preset.room?.name.includes('卧') ? 0.52 : 0.21)
   const outward = new THREE.Vector3().setFromSpherical(orbit)
   const right = new THREE.Vector3(0, 1, 0).cross(outward).normalize()
   const up = new THREE.Vector3().crossVectors(outward, right)
@@ -713,7 +713,10 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
       destination = followDestination
     } else if (following) {
       following = false
-      if (destination === followDestination) destination = null
+      if (destination === followDestination) {
+        framingPreset = current().preset
+        destination = cameraDestination(plan, guest, framingPreset, camera)
+      }
     }
   }
 
@@ -1097,7 +1100,7 @@ export default function Floorplan3DCanvas(props: Props) {
     runtime.current?.sync()
   }, [devices, selectedFurnitureId, selectedDeviceId, showOverlay, robotTrack, robotPlan, robotLocked, plan, editing])
   useEffect(() => {
-    const key = `${preset.id}:${preset.room?.id ?? ''}:${presetRequest}`
+    const key = `${preset.id}:${presetRequest}`
     if (lastFocusKeyRef.current === null) {
       lastFocusKeyRef.current = key
       return
@@ -1105,7 +1108,7 @@ export default function Floorplan3DCanvas(props: Props) {
     if (lastFocusKeyRef.current === key) return
     lastFocusKeyRef.current = key
     runtime.current?.focus(latest.current.preset)
-  }, [preset.id, preset.room?.id, presetRequest])
+  }, [preset.id, presetRequest])
   useEffect(() => {
     if (transition && transition.mode !== 'none') {
       runtime.current?.runTransition(transition)

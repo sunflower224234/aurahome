@@ -1,0 +1,119 @@
+.device-hero {
+  --beam: #ffdd43;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 43%;
+  align-items: center;
+  min-height: 118px;
+  padding: 6px 4px 6px 15px;
+  color: white;
+  background:
+    linear-gradient(112deg, #05237c 0%, #073fc4 55%, transparent 55.4%),
+    radial-gradient(circle, #ffffff44 1px, transparent 1.2px) 50% / 6px 6px,
+    linear-gradient(30deg, #0062ff, #00cbee);
+  border-radius: 3px 16px;
+  overflow: hidden;
+}
+.device-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(112deg, transparent 50%, #04144273 50.5% 58%, transparent 58.5%),
+    linear-gradient(168deg, transparent 87%, var(--p3-crimson) 87.5% 90%, #010f39 90.5%);
+  z-index: -1;
+}
+[data-time="night"] .device-hero { background: linear-gradient(112deg,#013336, #06625a 55%, #00a697 55.5%, #0090b9); }
+[data-time="sunset"] .device-hero { background: linear-gradient(112deg,#451044, #93234e 55%, #e75e3d 55.5%, #ffa942); }
+.device-hero[data-offline=true] { filter: grayscale(.85); }
+.device-hero h3 {
+  font-weight: 900;
+  font-size: 21px;
+  line-height: 1.24;
+  margin: 7px 0 4px;
+  overflow-wrap: anywhere;
+  text-shadow: 2px 2px 0 #081047aa;
+}
+.device-hero p { font-size: 12px; font-weight: 600; }
+.device-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 12px;
+  margin-left: -4px;
+  font-size: 11px;
+  font-weight: 900;
+  background: #001644;
+  color: white;
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+}
+.device-signal::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  background: #32ffd0;
+  transform: rotate(45deg);
+  box-shadow: 0 0 8px #32ffd0;
+}
+.device-portrait {
+  color: white;
+  width: 100%;
+  max-height: 134px;
+  filter: drop-shadow(2px 4px 0 #0315538c);
+}
+.range-choices {
+  display: flex;
+  gap: 6px;
+  margin-top: 3px;
+}
+.range-choices button {
+  flex: 1;
+  background: var(--p3-well-bg);
+  color: var(--text-secondary);
+  border: 1px solid var(--p3-border-subtle);
+  border-radius: 2px 7px;
+  padding: 5px 0;
+  font: 700 12px var(--font-display);
+}
+.range-choices button:hover { color: var(--text-primary); border-color: var(--p3-accent); }
+.range-choices button[aria-pressed=true] {
+  background: var(--p3-accent);
+  color: var(--p3-accent-ink);
+  border-color: transparent;
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+}
+
+.layout-guide {
+  display: grid;
+  gap: 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  padding: 16px;
+  color: var(--text-secondary);
+}
+.layout-guide header {
+  padding: 14px 16px;
+  color: white;
+  background: linear-gradient(110deg, #031557 0%, #08248fca 54%, #00e3ff 54.4% 55%, transparent 55.5%),
+    url(/tidal-house.webp) left 55% / 184% auto;
+  border-radius: 2px 14px;
+}
+.layout-guide header small { font: italic 900 13px var(--font-display); letter-spacing: .1em; color: #1fffff; }
+.layout-guide h3 { font-size: 22px; font-weight: 900; }
+.layout-guide ol { counter-reset: step; }
+.layout-guide li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 38px;
+  margin-bottom: 12px;
+}
+.layout-guide li::before {
+  content: counter(step,decimal-leading-zero);
+  position: absolute;
+  top: 2px;
+  left: 0;
+  font: italic 900 18px var(--font-display);
+  color: var(--p3-accent);
+}
+.layout-guide li strong { display: block; font-size: 15px; color: var(--text-primary); }
+.layout-guide p { overflow-wrap: anywhere; }

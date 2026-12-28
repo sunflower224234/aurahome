@@ -108,6 +108,8 @@ export const api = {
     return request<SystemLogItem[]>(`/api/logs?${params}`)
   },
   exportSystemLogs: () => request<{ exportedAt: string; count: number; logs: SystemLogItem[] }>('/api/logs/export'),
+  getHouseMode: (id: number) => request<{ mode: string }>('/api/floorplans/' + id + '/mode'),
+  clearHouseMode: (id: number) => request<{ mode: string }>('/api/floorplans/' + id + '/mode', { method: 'DELETE' }),
   getFloorplans: () => request<FloorPlanSnapshot[]>('/api/floorplans'),
   saveFloorplan: (
     plan: FloorPlanSnapshot,

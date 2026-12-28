@@ -1,12 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { TimeOfDay } from '../types/smarthome'
-
-const PHASE_WATERMARK: Record<TimeOfDay, { word: string; num: string }> = {
-  morning: { word: 'MORNING', num: '07' },
-  afternoon: { word: 'AFTERNOON', num: '03' },
-  sunset: { word: 'EVENING', num: '18' },
-  night: { word: 'DARK HOUR', num: '00' },
-}
+import { PHASES } from '../utils/labels'
 
 interface Palette {
   causticBright: [number, number, number]
@@ -255,7 +249,7 @@ export function P3RBackdrop({ timeOfDay, variant }: Props) {
     }
   }, [variant])
 
-  const meta = PHASE_WATERMARK[timeOfDay]
+  const meta = PHASES[timeOfDay]
 
   return (
     <div className="p3-backdrop" data-variant={variant} data-time={timeOfDay} aria-hidden="true">

@@ -1,4 +1,11 @@
-import type { Role } from '../types/smarthome'
+import type { Role, TimeOfDay } from '../types/smarthome'
+
+export const PHASES: Record<TimeOfDay, { word: string; num: string; label: string }> = {
+  morning: { word: 'MORNING', num: '07', label: '晨光' },
+  afternoon: { word: 'AFTERNOON', num: '03', label: '午后' },
+  sunset: { word: 'EVENING', num: '18', label: '落日' },
+  night: { word: 'DARK HOUR', num: '00', label: '夜晚' },
+}
 
 export const ROLE_LABELS: Record<Role, string> = {
   admin: '户主管理员',

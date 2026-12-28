@@ -1,10 +1,10 @@
 import { useState, type CSSProperties } from 'react'
-import { AirVent, Armchair, Blinds, Bot, Lamp, SlidersHorizontal } from 'lucide-react'
+import { AirVent, Armchair, Blinds, Bot, HousePlus, Lamp, SlidersHorizontal } from 'lucide-react'
 import { SearchField } from '../../components/SearchField'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { DeviceProjection } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
-import { triggerP3RSparks, triggerP3RTransition } from '../../utils/p3rMotion'
+import { triggerP3RSparks } from '../../utils/p3rMotion'
 import { playP3RBladeTick } from '../../utils/sound'
 import { CatalogHeading } from './CatalogHeading'
 
@@ -19,18 +19,18 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
   const devices = useSmartHomeStore((s) => s.devices)
   const robotTracks = useSmartHomeStore((s) => s.robotTracks)
   const robotStarting = useSmartHomeStore((s) => s.robotStarting)
-  const selectedRoomId = useSmartHomeStore((s) => s.filterRoomId)
+  const selectedRoomId = useSmartHomeStore((s) => s.viewTarget)
   const searchQuery = useSmartHomeStore((s) => s.searchQuery)
   const selectedDeviceId = useSmartHomeStore((s) => s.selectedDeviceId)
   const selectedFurnitureId = useSmartHomeStore((s) => s.selectedFurnitureId)
   const {
-    setMode, setFilterRoom, setSearchQuery, selectItem, sendDeviceCommand, startRobotClean,
+    setMode, focusView, setSearchQuery, selectItem, sendDeviceCommand, startRobotClean,
     stopRobotClean, setRightTab,
   } = useSmartHomeStore.getState()
 
   const [typeFilter, setTypeFilter] = useState('')
   const rooms = floorplan?.rooms ?? []
-  const filterRoomId = rooms.some((room) => room.id === selectedRoomId) ? selectedRoomId : null
+  const filterRoomId = typeof selectedRoomId === 'number' && rooms.some((room) => room.id === selectedRoomId) ? selectedRoomId : null
   const [kind, setKind] = useState('全部')
   const items = floorplan?.furniture ?? []
   const deviceList = Object.values(devices)
@@ -175,7 +175,7 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
                 aria-pressed={filterRoomId === id}
                 onClick={() => {
                   if (filterRoomId !== id) playP3RBladeTick()
-                  setFilterRoom(id)
+                  focusView(id ?? 'overview')
                 }}
                 className="glass-choice catalog-filter"
               >
@@ -210,24 +210,19 @@ export function SidebarCatalog({ onNewHome }: { onNewHome: () => void }) {
             </ul>
           </section>
         ))}
-        {visibleGroups.length === 0 && <p className="px-2 py-3 text-xs text-(--text-secondary)">无匹配物品</p>}
+        {visibleGroups.length === 0 && <p className="px-2 py-3 text-xs text-(--text-secondary)">{!items.length && !deviceList.length ? '空白户型 · 布置后在这里查看设备' : '无匹配物品'}</p>}
       </div>
       {role === 'admin' && (
         <div className="catalog-footer">
-          <button
-            type="button"
-            className="glass-btn-secondary w-full"
-            aria-pressed={mode === 'edit'}
-            disabled={planSaving}
-            onClick={(event) => {
-              const next = mode === 'edit' ? 'monitor' : 'edit'
-              triggerP3RSparks(event.clientX, event.clientY)
-              triggerP3RTransition('arc-wipe', next === 'edit' ? 'FURNISH' : 'CONTROL', next === 'edit' ? '布置房间' : '居家控制', next === 'edit' ? '02' : '01')
-              setMode(next)
-            }}
-          >
-            <Armchair size={15} aria-hidden="true" /> {mode === 'edit' ? '退出布置' : '布置房间'}
-          </button>
+          {mode === 'edit' ? (
+            <button type="button" className="glass-btn-secondary w-full" disabled={planSaving} onClick={() => setMode('monitor')}>
+              <Armchair size={15} aria-hidden="true" /> 退出布置
+            </button>
+          ) : (
+            <button type="button" className="glass-btn-secondary w-full" disabled={planSaving} onClick={onNewHome}>
+              <HousePlus size={16} aria-hidden="true" /> 新建空白户型
+            </button>
+          )}
         </div>
       )}
     </aside>

@@ -2,9 +2,9 @@ import { useShallow } from 'zustand/react/shallow'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import { Circle, Group, Layer, Line, Rect, Stage, Text } from 'react-konva'
-import { Bot, Box, Check, Map, Minus, Moon, Plus, RotateCcw, RotateCw, Sun, Sunrise, Sunset, Trash2, Undo2 } from 'lucide-react'
+import { Bot, Box, Check, Map, Minus, Plus, RotateCcw, RotateCw, Trash2, Undo2 } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
-import type { DeviceProjection, FloorPlanSnapshot, Opening, PlacedFurniture, TimeOfDay, Wall } from '../../types/smarthome'
+import type { DeviceProjection, FloorPlanSnapshot, Opening, PlacedFurniture, Wall } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
 import { useNow } from '../../utils/useNow'
 import { sceneDecor, newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds, fitPlanScale } from './furnitureGeometry'
@@ -16,9 +16,10 @@ import { ConsoleArt, FurnitureArt, PlantArt, VacuumArt } from './FurnitureArt'
 import { FurnishTray } from './FurnishTray'
 import { SceneDock } from './SceneDock'
 import { playDropSound, playP3RBladeTick, playP3RSweep } from '../../utils/sound'
-import { triggerP3RSparks, triggerP3RTransition } from '../../utils/p3rMotion'
+import { TimeSelector } from '../../components/TimeSelector'
+import { triggerP3RSparks } from '../../utils/p3rMotion'
 import { BLUEPRINT_THEMES } from '../floorplan3d/blueprintCanvas3d'
-import type { CameraPreset, CameraPresetId, TransitionMode, TransitionRequest } from '../floorplan3d/Floorplan3DCanvas'
+import type { CameraPreset, TransitionMode, TransitionRequest } from '../floorplan3d/Floorplan3DCanvas'
 
 const Floorplan3DCanvas = lazy(() => import('../floorplan3d/Floorplan3DCanvas'))
 
@@ -36,12 +37,6 @@ const BADGE_TONES = {
 type CanvasLabel = { box: Bounds; text: string; selected: boolean; tone?: keyof typeof BADGE_TONES }
 type ViewMode = '3d' | '2d'
 type StagePhase = '3d' | '2d' | 'to-3d' | 'to-2d'
-const ATMOSPHERES = [
-  ['morning', '晨光', 'MORNING', '07', Sunrise],
-  ['afternoon', '午后', 'AFTERNOON', '03', Sun],
-  ['sunset', '落日', 'EVENING', '18', Sunset],
-  ['night', '夜晚', 'DARK HOUR', '00', Moon],
-] as const satisfies ReadonlyArray<readonly [TimeOfDay, string, string, string, typeof Sun]>
 
 function ViewToggle({
   value,
@@ -220,7 +215,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   const selectedFurnitureId = useSmartHomeStore((s) => s.selectedFurnitureId)
   const selectedDeviceId = useSmartHomeStore((s) => s.selectedDeviceId)
   const {
-    setTimeOfDay, setFollowRobot, setMode, setRightTab, startRobotClean, stopRobotClean, selectItem,
+    focusView, setFollowRobot, setMode, setRightTab, startRobotClean, stopRobotClean, selectItem,
     sendDeviceCommand, updateDraftFurniture, undoDraft, toggleOpening, finishEditing, addItemToRoom,
     removeFurniture, redoDraft, saveDraftFloorplan,
   } = useSmartHomeStore.getState()
@@ -234,7 +229,8 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   const [stagePhase, setStagePhase] = useState<StagePhase>('3d')
   const [transition, setTransition] = useState<TransitionRequest | null>({ id: 1, mode: 'intro', durationSec: 3.4 })
   const [handoffState, setHandoffState] = useState<'none' | 'in' | 'out'>('none')
-  const [cameraRequest, setCameraRequest] = useState<{ id: CameraPresetId; revision: number }>({ id: 'overview', revision: 0 })
+  const viewTarget = useSmartHomeStore((s) => s.viewTarget)
+  const viewRevision = useSmartHomeStore((s) => s.viewRevision)
   const viewMode: ViewMode = stagePhase === '2d' || stagePhase === 'to-2d' ? '2d' : '3d'
   const view3d = stagePhase !== '2d'
   const show2DLayer = stagePhase === '2d' || stagePhase === 'to-2d' || (stagePhase === 'to-3d' && handoffState === 'in')
@@ -412,15 +408,13 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   const hasOverlay = role !== 'guest' && (cleanedCells.length > 0 || trace.length > 1 || currentRobotPlan !== null)
   const showOverlay = hasOverlay && showRobotOverlay
 
-  const presets: Array<CameraPreset & { label: string }> = [{ id: 'overview', label: '全景' }]
-  const living = plan.rooms.find(({ name }) => name.includes('客厅'))
-  const bedroom = plan.rooms.find(({ name }) => name.includes('主卧')) ?? plan.rooms.find(({ name }) => name.includes('卧'))
-  const study = plan.rooms.find(({ name }) => name.includes('书房'))
-  if (living) presets.push({ id: 'living', label: '客厅', room: living })
-  if (bedroom) presets.push({ id: 'bedroom', label: '主卧', room: bedroom })
-  if (study) presets.push({ id: 'study', label: '书房', room: study })
-  presets.push({ id: 'top', label: '顶视' })
-  const preset = presets.find(({ id }) => id === cameraRequest.id) ?? presets[0]
+  const presets: Array<CameraPreset & { label: string }> = [
+    { id: 'overview', label: '全景' },
+    ...plan.rooms.map((room) => ({ id: room.id, label: room.name, room })),
+    { id: 'top', label: '顶视' },
+  ]
+  const preset = presets.find(({ id }) => id === viewTarget) ?? presets[0]
+  const compactViews = plan.rooms.length > 3 || plan.rooms.some((room) => room.name.length > 4)
   const selectedFurniture = plan.furniture.find((item) => item.id === selectedFurnitureId && item.type_code !== 'robot')
   const editLocked = isRobotLocked || planSaving
   const rotateFurniture = (id: number) => {
@@ -437,27 +431,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
         onReplay={handleReplayIntro}
       />
       <div className="stage-toolbar-side">
-        <div className={CAPSULE + ' atmosphere-bar'} role="group" aria-label="时段">
-          {ATMOSPHERES.map(([id, label, en, code, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              className={TOOL}
-              aria-label={label}
-              title={label}
-              aria-pressed={timeOfDay === id}
-              onClick={(event) => {
-                if (timeOfDay !== id) {
-                  triggerP3RSparks(event.clientX, event.clientY)
-                  triggerP3RTransition('arc-wipe', en, label, code)
-                  setTimeOfDay(id)
-                }
-              }}
-            >
-              <Icon size={14} aria-hidden="true" /> <span>{label}</span>
-            </button>
-          ))}
-        </div>
+        <TimeSelector className={CAPSULE + ' atmosphere-bar'} buttonClass={TOOL} />
         {stagePhase === '2d' && (
           <div className={CAPSULE + ' zoom-tools'} role="group" aria-label="缩放">
             <button type="button" onClick={() => setZoom((value) => Math.max(0.6, value - 0.15))} className={TOOL} disabled={zoom <= 0.6} aria-label="缩小"><Minus size={13} /></button>
@@ -514,11 +488,15 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
       <SceneDock hasOverlay={hasOverlay} showOverlay={showOverlay} robotRunning={robotRunning || robotState === 'charging' || robotState === 'paused'} />
       {stagePhase === '3d' && (
         <div className={CAPSULE + ' camera-presets'} role="group" aria-label="视角">
-          {presets.map(({ id, label }) => (
+          {compactViews ? (
+            <select className="glass-field max-w-36 px-2 text-xs font-bold" aria-label="切换视角"
+              value={preset.id} onChange={(e) => focusView(presets[e.target.selectedIndex].id)}>
+              {presets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          ) : presets.map(({ id, label }) => (
             <button key={id} type="button" className={TOOL} aria-pressed={!followRobot && id === preset.id} onClick={() => {
               playP3RBladeTick()
-              setFollowRobot(false)
-              setCameraRequest((request) => ({ id, revision: request.revision + 1 }))
+              focusView(id)
             }}>
               {label}
             </button>
@@ -861,7 +839,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
                 plan={plan} devices={devices} role={role} robotLocked={editLocked}
                 robotTrack={activeRobotTrack} robotPlan={currentRobotPlan} showOverlay={showOverlay}
                 selectedFurnitureId={selectedFurnitureId} selectedDeviceId={selectedDeviceId}
-                preset={preset} presetRequest={cameraRequest.revision}
+                preset={preset} presetRequest={viewRevision}
                 selectItem={selectItem} toggleOpening={toggleOpening} sendDeviceCommand={sendDeviceCommand}
                 editing={editing} types={types} timeOfDay={timeOfDay} followRobot={followRobot}
                 active={view3d}

@@ -1,3 +1,5 @@
+import { DevicePortrait } from './DevicePortrait'
+import './control.css'
 import { request } from '../../api/client'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Clock, ShieldAlert, Sliders, Unlock } from 'lucide-react'
@@ -47,6 +49,13 @@ function NumberField({
   )
 }
 
+const presets: Record<string, number[]> = {
+  brightness: [20, 60, 100],
+  color_temp: [3000, 4000, 6000],
+  open_percent: [0, 50, 100],
+  target_temp: [20, 24, 26],
+}
+
 function CapabilityRange({ label, spec, value, min, max, step, disabled, onCommit }: {
   label: string
   spec: CapabilitySpec
@@ -61,6 +70,7 @@ function CapabilityRange({ label, spec, value, min, max, step, disabled, onCommi
   const dragging = useRef(false)
   const [draft, setDraft] = useState<number | null>(null)
   const shown = draft ?? value
+  const options = presets[spec.cap_key]?.filter((n) => n >= min && n <= max && (step === 'any' || (n - min) % step === 0))
 
   return (
     <div className="space-y-1 py-2">
@@ -98,6 +108,16 @@ function CapabilityRange({ label, spec, value, min, max, step, disabled, onCommi
           else onCommit(selected)
         }}
       />
+      {options && options.length > 1 && (
+        <div className="range-choices" role="group" aria-label={label + '快调'}>
+          {options.map((n) => (
+            <button type="button" key={n} disabled={disabled} aria-pressed={shown === n}
+              onClick={() => { if (value !== n) onCommit(n) }}>
+              {formatCapabilityValue(spec.cap_key, n, spec.unit)}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -113,6 +133,8 @@ function OverrideRemaining({ until }: { until: string }) {
 
 export function DeviceInspector() {
   const floorplan = useSmartHomeStore((s) => s.floorplan)
+  const dirty = useSmartHomeStore((s) => s.dirty)
+  const planSaving = useSmartHomeStore((s) => s.planSaving)
   const role = useSmartHomeStore((s) => s.role)
   const draftPlan = useSmartHomeStore((s) => s.draftPlan)
   const mode = useSmartHomeStore((s) => s.mode)
@@ -148,23 +170,42 @@ export function DeviceInspector() {
   }, [stateLogs, metric])
 
   if (!device && !furniture) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center text-[13px] font-semibold text-(--text-secondary)">
-        <div className="glass-medallion grid size-11 place-items-center">
-          <Sliders className="h-4 w-4 text-(--accent-primary)" />
+    if (mode === 'edit' && plan) {
+      const newItems = plan.furniture.filter((item) => item.id < 0)
+      return (
+        <div className="layout-guide">
+          <header>
+            <small>LAYOUT</small>
+            <h3>{dirty ? '布置草稿' : '开始布置'}</h3>
+            {plan.rooms.length} 个房间 · {plan.furniture.length} 件物品
+          </header>
+          <ol>
+            <li><strong>划分空间</strong>切换到 2D 画墙，点击墙段开门洞。单间可直接布置。</li>
+            <li><strong>放入设备</strong>在下方选择房间，拖入家具或用「智能布置」补齐设备。</li>
+            <li><strong>保存并控制</strong>
+              {dirty ? '保存后回到居家控制，可直接操作已绑定的设备。' : '修改会先保留在草稿中，保存前可以撤销。'}
+            </li>
+          </ol>
+          {plan.smartSetup && <p className="glass-well p-3">{plan.setupPolicy === 'sensors' ? '待补齐全屋传感器' : '全屋感知与联动待保存'}</p>}
+          {newItems.length > 0 && <p>新增 {newItems.length} 件 · {newItems.map(item => item.name).join('、')}</p>}
+          {dirty && <button type="button" className="glass-btn-primary w-full" disabled={planSaving}
+            onClick={() => void useSmartHomeStore.getState().finishEditing(true)}>保存并进入控制</button>}
         </div>
-        {mode === 'edit' ? <>
-          <strong className="text-(--accent-primary)">{plan?.smartSetup ? '全屋感知与联动待保存' : '开始布置新家'}</strong>
-          <div className="space-y-2 text-left text-xs leading-relaxed">
-            <p>1 · 在 2D 蓝图中画墙，再点墙段开门洞。</p>
-            <p>2 · 在下方选择目标房间，拖入家具或使用智能布置。</p>
-            <p>3 · 选中物品调整位置，保存后即可控制设备。</p>
-          </div>
+      )
+    }
+    const blank = plan && !plan.furniture.length && !Object.keys(devices).length
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-[13px] font-semibold text-(--text-secondary)">
+        <Sliders size={28} />
+        {blank && role === 'admin' ? <>
+          <span>当前户型还没有设备</span>
+          <button type="button" className="glass-btn-primary" onClick={() => useSmartHomeStore.getState().setMode('edit')}>开始布置</button>
         </> : <span>选择设备或家具查看详情</span>}
       </div>
     )
   }
 
+  const room = plan?.rooms.find((r) => r.id === (furniture?.roomId ?? device?.roomId))
   const isOverride = Boolean(device?.manual_override_until && Date.parse(device.manual_override_until) > now)
 
   const renderCapabilityControl = (spec: CapabilitySpec) => {
@@ -172,7 +213,7 @@ export function DeviceInspector() {
     const val = device.current_state[spec.cap_key]
     const label = CAP_LABELS[spec.cap_key] ?? spec.cap_key
 
-    if (!spec.writable || !canControl) {
+    if (!spec.writable || !canControl || device.online_status === 'offline') {
       return (
         <div key={spec.cap_key} className="flex items-center justify-between py-2">
           <span className="text-[13px] text-(--text-secondary)">{label}</span>
@@ -258,40 +299,51 @@ export function DeviceInspector() {
 
   return (
     <div key={device?.deviceId ?? furniture?.id ?? 'none'} className="p3-cascade-root flex min-h-full flex-col gap-4 p-4">
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="truncate text-[17px] font-bold tracking-tight text-(--text-primary)">
-            {mode === 'edit' && furniture ? (
-              <input key={furniture.name} className="glass-field w-full px-2 py-1 text-sm" aria-label="物品名称"
-                maxLength={100} defaultValue={furniture.name} onKeyDown={(e) => {
-                  if (e.key === 'Enter') e.currentTarget.blur()
-                }} onBlur={(e) => {
-                  const name = e.currentTarget.value.trim()
-                  if (name) useSmartHomeStore.getState().renameItem(furniture.id, name)
-                  else e.currentTarget.value = furniture.name
-                }} />
-            ) : device?.name ?? furniture?.name}
-          </h3>
-          {device && (
-            <span className="glass-status" data-online={device.online_status === 'online'}>
-              {device.online_status === 'online' ? '在线' : '离线'}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-2 text-[11px] text-(--text-secondary)" title={device?.deviceId}>
-          {furniture && furniture.id < 0 && <span>待保存</span>}
-          <span>{deviceType?.display_name ?? '家具'}</span>
-          {device?.updatedAt && (
-            <>
-              <span>·</span>
-              <span className="inline-flex items-center gap-1 tabular-nums">
-                <Clock className="h-3 w-3" />
-                {new Date(device.updatedAt).toLocaleTimeString('zh-CN')}
+      {device && mode === 'monitor' ? (
+        <header className="device-hero" data-offline={device.online_status !== 'online'}>
+          <div className="min-w-0">
+            <span className="device-signal">{device.online_status === 'online' ? '在线' : '离线'}</span>
+            <h3 title={device.name}>{device.name}</h3>
+            <p className="truncate" title={room?.name}>{room?.name} · {deviceType?.display_name}</p>
+          </div>
+          <DevicePortrait device={device} />
+        </header>
+      ) : (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="truncate text-[17px] font-bold tracking-tight text-(--text-primary)">
+              {mode === 'edit' && furniture ? (
+                <input key={furniture.name} className="glass-field w-full px-2 py-1 text-sm" aria-label="物品名称"
+                  maxLength={100} defaultValue={furniture.name} onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur()
+                  }} onBlur={(e) => {
+                    const name = e.currentTarget.value.trim()
+                    if (name) useSmartHomeStore.getState().renameItem(furniture.id, name)
+                    else e.currentTarget.value = furniture.name
+                  }} />
+              ) : device?.name ?? furniture?.name}
+            </h3>
+            {device && (
+              <span className="glass-status" data-online={device.online_status === 'online'}>
+                {device.online_status === 'online' ? '在线' : '离线'}
               </span>
-            </>
-          )}
+            )}
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-(--text-secondary)" title={device?.deviceId}>
+            {furniture && furniture.id < 0 && <span>待保存</span>}
+            <span>{deviceType?.display_name ?? '家具'}</span>
+            {device?.updatedAt && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <Clock className="h-3 w-3" />
+                  {new Date(device.updatedAt).toLocaleTimeString('zh-CN')}
+                </span>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {device && !device.furnitureId && !plan?.furniture.some((f) => f.deviceId === device.deviceId) && role === 'admin' && (
         <button type="button" className="glass-btn-secondary" onClick={() => {
@@ -299,31 +351,6 @@ export function DeviceInspector() {
           if (mode !== 'edit') store.setMode('edit')
           if (useSmartHomeStore.getState().mode === 'edit') store.restoreDevice(device)
         }}>放回原房间</button>
-      )}
-
-      {device && mode !== 'edit' && role === 'admin' && device.type_code !== 'robot' && (
-        <div className="flex flex-wrap gap-2">
-          {!device.furnitureId && <select className="glass-field" value={device.roomId ?? ''} aria-label="调整所属房间" onChange={async e => {
-            const store = useSmartHomeStore.getState()
-            try {
-              await request('/api/devices/' + encodeURIComponent(device.deviceId), {method:'PUT',
-                body:JSON.stringify({name:device.name,roomId:Number(e.target.value),fault:device.fault ?? null})})
-              await store.bootstrap()
-            } catch(e) { store.pushToast('error', String(e)) }
-          }}>{plan?.rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>}
-          <button type="button" className="glass-btn-secondary" onClick={async () => {
-            const store = useSmartHomeStore.getState()
-            if (store.dirty) return store.pushToast('info','请先保存户型')
-            const refs = [...store.scenes, ...store.envRules].filter(r => r.actions_config.some(a => a.deviceId === device.deviceId))
-            if (refs.length) return window.alert('请先编辑或删除以下规则中的设备动作，停用仍保留引用。\n' + refs.map(r => r.name).join('、'))
-            if (!window.confirm('永久删除「'+device.name+'」和设备历史？已放置的家具将保留。')) return
-            try {
-              await request('/api/devices/'+encodeURIComponent(device.deviceId),{method:'DELETE'})
-              await store.bootstrap()
-              store.pushToast('success','设备已删除')
-            } catch(e) { store.pushToast('error',String(e)) }
-          }}>彻底删除设备</button>
-        </div>
       )}
 
       {device && isOverride && (
@@ -395,7 +422,9 @@ export function DeviceInspector() {
       )}
 
       {device && <details className="glass-well p-3 text-xs">
-        <summary className="cursor-pointer">最近状态记录 · {stateLogs.length}</summary>
+        <summary className="cursor-pointer">最近状态记录 · {stateLogs.length}
+          {device.updatedAt && <span className="float-right text-(--text-secondary)">{new Date(device.updatedAt).toLocaleTimeString('zh-CN')}</span>}
+        </summary>
         {!stateLogs.length && <p>操作设备后会显示记录</p>}
         {[...stateLogs].reverse().map((l,i) => <div key={i} className="mt-2 flex flex-wrap justify-between gap-1">
           <span>{new Date(l.sampledAt).toLocaleString('zh-CN')}</span>
@@ -403,6 +432,38 @@ export function DeviceInspector() {
           <span>{{user:'手动',scene:'场景',automation:'自动联动',safety:'安全保护',sample:'采样'}[l.source ?? 'sample']}</span>
         </div>)}
       </details>}
+      {device && mode !== 'edit' && role === 'admin' && device.type_code !== 'robot' && (
+        <details className="glass-disclosure">
+          <summary>设备管理</summary>
+          <div className="flex flex-wrap gap-2">
+            {!device.furnitureId && <select className="glass-field" value={device.roomId ?? ''} aria-label="调整所属房间" onChange={async e => {
+              const store = useSmartHomeStore.getState()
+              try {
+                await request('/api/devices/' + encodeURIComponent(device.deviceId), {method:'PUT',
+                  body:JSON.stringify({name:device.name,roomId:Number(e.target.value),fault:device.fault ?? null})})
+                await store.bootstrap()
+              } catch(e) { store.pushToast('error', String(e)) }
+            }}>{plan?.rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>}
+            <button type="button" className="glass-btn-secondary" data-tone="danger" onClick={async () => {
+              const store = useSmartHomeStore.getState()
+              if (store.dirty) return store.pushToast('info','请先保存户型')
+              const refs = [...store.scenes, ...store.envRules].filter(r => r.actions_config.some(a => a.deviceId === device.deviceId))
+              if (refs.length) return store.pushToast('info', '请先编辑或删除以下规则中的设备动作，停用仍保留引用。\n' + refs.map(r => r.name).join('、'))
+              const answer = await store.ask({
+                title: '删除「' + device.name + '」？', detail: '设备和历史记录将被永久删除，已放置的家具会保留。',
+                confirm: '删除设备', danger: true,
+              })
+              if (answer !== 'confirm') return
+              try {
+                await request('/api/devices/'+encodeURIComponent(device.deviceId),{method:'DELETE'})
+                await store.bootstrap()
+                store.pushToast('success','设备已删除')
+              } catch(e) { store.pushToast('error',String(e)) }
+            }}>彻底删除设备</button>
+          </div>
+        </details>
+      )}
+
       {device && chartData.length > 0 && (
         <section className="glass-card mt-auto space-y-2 p-3" aria-label="趋势">
           {metrics.length > 1 ? (

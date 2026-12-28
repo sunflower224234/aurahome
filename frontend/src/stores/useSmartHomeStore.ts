@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { ApiError, api, openStateSocket, setAuthToken, setUnauthorizedHandler } from '../api/client'
 import { findFurniturePosition, placementRoom, furnitureBounds, newLayoutId, placeItem, findFurnitureRoom } from '../features/floorplan/furnitureGeometry'
 import { triggerP3RTransition } from '../utils/p3rMotion'
-import { sceneKeyFor, type SceneKey } from '../utils/sceneShortcuts'
+import { sceneKeyFor } from '../utils/sceneShortcuts'
 import { isSoundEnabled, playDoorSound, playDropSound, playRobotStart, playSceneChord, playToggleSound, setSoundEnabled } from '../utils/sound'
 import { CAP_LABELS, formatCapabilityValue, RUN_STATUS_LABELS } from '../utils/labels'
 import type {
@@ -45,6 +45,7 @@ interface Question {
   confirm: string
   alternative?: string
   cancel?: string
+  matchName?: string
   danger?: boolean
 }
 export interface ActiveQuestion extends Question {
@@ -65,7 +66,8 @@ interface SmartHomeState {
   logsError: string | null
   planSaving: boolean
   soundOn: boolean
-  lastSceneKey: SceneKey | null
+  houseMode: string | null
+  clearHouseMode: () => Promise<void>
   robotStarting: boolean
   mode: 'monitor' | 'edit'
   rightTab: 'inspector' | 'scenes' | 'env' | 'robot'
@@ -100,7 +102,8 @@ interface SmartHomeState {
 
   selectedFurnitureId: number | null
   selectedDeviceId: string | null
-  filterRoomId: number | null
+  viewTarget: number | 'overview' | 'top'
+  viewRevision: number
   searchQuery: string
   toasts: ToastMsg[]
   question: ActiveQuestion | null
@@ -121,9 +124,9 @@ interface SmartHomeState {
   setMode: (mode: 'monitor' | 'edit') => void
   setRightTab: (tab: SmartHomeState['rightTab']) => void
   setShowRobotOverlay: (show: boolean) => void
-  setFilterRoom: (roomId: number | null) => void
+  focusView: (target: SmartHomeState['viewTarget']) => void
   setSearchQuery: (q: string) => void
-  selectItem: (furnitureId: number | null, deviceId: string | null) => void
+  selectItem: (furnitureId: number | null, deviceId: string | null, tab?: SmartHomeState['rightTab']) => void
 
   bootstrap: () => Promise<void>
   refreshLogsAndRuns: (background?: boolean) => Promise<void>
@@ -180,7 +183,7 @@ function getErrorMsg(err: unknown): string {
 
 function emptyWorkspace() {
   return {
-    lastSceneKey: null,
+    houseMode: null,
     robotStarting: false,
     mode: 'monitor',
     rightTab: 'inspector',
@@ -212,10 +215,9 @@ function emptyWorkspace() {
 
     selectedFurnitureId: null,
     selectedDeviceId: null,
-    filterRoomId: null,
+    viewTarget: 'overview', viewRevision: 0,
     searchQuery: '',
     toasts: [],
-    timeOfDay: 'afternoon',
     followRobot: false,
     logsOpen: false,
     systemLogs: [],
@@ -369,7 +371,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     set((s) => ({
       plans: s.plans.map((p) => p.id === saved.id ? saved : p),
       floorplan: saved, draftPlan: saved, draftHistory: [], redoHistory: [], dirty: false, robotPlan: null,
-      filterRoomId: null,
+      viewTarget: 'overview', viewRevision: 0,
     }))
     if (plan.smartSetup || bindings.length || detach.length || plan.rooms.length !== floorplan!.rooms.length) {
       await get().bootstrap()
@@ -467,7 +469,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           scenes: rulesFor(floorplan, snapshot.devices, scenes),
           envRules: rulesFor(floorplan, snapshot.devices, envRules),
           ...(!dirty && { floorplan, draftPlan: floorplan }),
-          ...(changed && { robotPlan: null, filterRoomId: null, sceneRuns: [], envLogs: [] }),
+          ...(changed && { robotPlan: null, viewTarget: 'overview', viewRevision: 0, sceneRuns: [], envLogs: [] }),
         })
         if (selectedDeviceId && snapshot.devices[selectedDeviceId]) void get().loadStateLogs(selectedDeviceId)
         else if (selectedDeviceId && !dirty) get().selectItem(null, null)
@@ -515,6 +517,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
     currentUser: null,
     authError: null,
     authLoading: false,
+    timeOfDay: 'afternoon',
     soundOn: isSoundEnabled(),
 
     question: null,
@@ -654,6 +657,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
       set((s) => ({
         mode,
+        rightTab: mode === 'edit' ? 'inspector' : s.rightTab,
         draftPlan: s.floorplan,
         draftHistory: [], redoHistory: [],
         dirty: false,
@@ -669,16 +673,36 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
     setShowRobotOverlay: (show) => set({ showRobotOverlay: show }),
 
-    setFilterRoom: (roomId) => set({ filterRoomId: roomId }),
+    focusView: (viewTarget) => {
+      const { mode, floorplan, selectedFurnitureId, selectedDeviceId, devices, envSamples } = get()
+      set((s) => ({ viewTarget, viewRevision: s.viewRevision + 1, followRobot: false }))
+      if (typeof viewTarget !== 'number' || mode === 'edit') return
+      if (Object.values(envSamples).some((sample) => sample.roomId === viewTarget)) {
+        get().selectEnvRoom(viewTarget)
+      }
+      if (!floorplan) return
+      const current = floorplan.furniture.find((item) => item.id === selectedFurnitureId)
+      const room = current?.roomId ?? (selectedDeviceId && devices[selectedDeviceId].roomId)
+      if (room === viewTarget) return
+      const items = floorplan.furniture.filter((item) => item.roomId === viewTarget)
+      const item = items.find((item) => item.deviceId) ?? items[0]
+      const unplaced = !item?.deviceId && Object.values(devices).find((d) => d.roomId === viewTarget)
+      const deviceId = unplaced ? unplaced.deviceId : item?.deviceId ?? null
+      get().selectItem(unplaced ? null : item?.id ?? null, deviceId, get().rightTab)
+    },
     setSearchQuery: (q) => set({ searchQuery: q }),
 
-    selectItem: (furnitureId, deviceId) => {
-      set((s) => ({
+    selectItem: (furnitureId, deviceId, rightTab = 'inspector') => {
+      const { floorplan, viewTarget, mode, selectedDeviceId, stateLogs } = get()
+      const roomId = mode === 'monitor' && typeof viewTarget === 'number'
+        ? floorplan?.furniture.find((item) => item.id === furnitureId)?.roomId : undefined
+      set({
         selectedFurnitureId: furnitureId,
         selectedDeviceId: deviceId,
-        rightTab: 'inspector',
-        stateLogs: s.selectedDeviceId === deviceId ? s.stateLogs : [],
-      }))
+        rightTab,
+        viewTarget: roomId ?? viewTarget,
+        stateLogs: selectedDeviceId === deviceId ? stateLogs : [],
+      })
       if (deviceId) {
         void get().loadStateLogs(deviceId)
       }
@@ -697,18 +721,22 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
           if (request !== sessionVersion) return
           stalePlan = false
           const floorplan = activePlan(plans)
-          const restored = floorplan && role === 'admin' ? await restoredDraft(get(), floorplan) : undefined
+          const [house, restored] = await Promise.all([
+            floorplan && role !== 'guest' ? api.getHouseMode(floorplan.id) : null,
+            floorplan && role === 'admin' ? restoredDraft(get(), floorplan) : undefined,
+          ])
           if (request !== sessionVersion) return
           const snapshot = projectSnapshot(snap, floorplan)
           const { devices } = snapshot
-          const firstDevice = Object.values(devices).find((d) => d.type_code === 'lamp') ?? Object.values(devices)[0]
+          const firstLamp = floorplan?.furniture.find((item) => item.type_code === 'lamp' && item.deviceId)
+          const firstDevice = firstLamp ? devices[firstLamp.deviceId!] : Object.values(devices)[0]
           const selectedDeviceId = get().selectedDeviceId && devices[get().selectedDeviceId!]
             ? get().selectedDeviceId
             : firstDevice?.deviceId ?? null
           const selectedFurnitureId = selectedDeviceId ? devices[selectedDeviceId]?.furnitureId ?? null : null
 
           set({
-            plans, floorplan,
+            plans, floorplan, houseMode: house && house.mode,
             draftPlan: restored ?? floorplan,
             draftHistory: restored ? [floorplan!] : [],
             redoHistory: [],
@@ -722,7 +750,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
             sceneRuns: [],
             envRules: rulesFor(floorplan, devices, envRules),
             envLogs: [],
-            filterRoomId: null,
+            viewTarget: 'overview', viewRevision: 0,
             searchQuery: '',
             selectedDeviceId,
             selectedFurnitureId,
@@ -757,7 +785,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
 
     selectEnvRoom: (envRoomId) => {
       set({ envRoomId, envLogs: [] })
-      void get().refreshLogsAndRuns()
+      if (get().rightTab === 'env') void get().refreshLogsAndRuns()
     },
 
     refreshLogsAndRuns: async (background = false) => {
@@ -772,7 +800,11 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       const current = () => session === sessionVersion && request === panelRequest && rightTab === get().rightTab
       try {
         if (rightTab === 'scenes') {
-          const [allScenes, climate] = await Promise.all([api.getScenes(), api.getEnvLatest()])
+          const plan = get().floorplan
+          if (!plan) return
+          const [allScenes, climate, house] = await Promise.all([
+            api.getScenes(), api.getEnvLatest(), api.getHouseMode(plan.id),
+          ])
           if (!current()) return
           const scenes = rulesFor(get().floorplan, get().devices, allScenes)
           const sceneRuns = await api.getSceneRuns(scenes.map((scene) => scene.id))
@@ -787,7 +819,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
             const outcome = RUN_STATUS_LABELS[finished.status] ?? finished.status
             get().pushToast(tone, `场景执行${outcome} · 完成 ${n}/${finished.actions.length}${reason}`)
           }
-          set({ scenes, sceneRuns, envSeason: climate.season, envOutdoorTemp: climate.outdoor_temp })
+          set({ scenes, sceneRuns, houseMode: house.mode, envSeason: climate.season, envOutdoorTemp: climate.outdoor_temp })
         } else {
           const allRules = await api.getEnvRules()
           if (!current()) return
@@ -930,7 +962,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (get().planSaving || get().loading || id === get().floorplan?.id) return
       writeTabValue(activeKey(), String(id))
       resetWorkspace()
-      set({ ...emptyWorkspace(), timeOfDay: get().timeOfDay })
+      set(emptyWorkspace())
       await get().bootstrap()
     },
 
@@ -1081,6 +1113,20 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
     },
 
+    clearHouseMode: async () => {
+      const { floorplan, role } = get()
+      if (!floorplan || role === 'guest') return
+      const version = sessionVersion
+      try {
+        const { mode } = await api.clearHouseMode(floorplan.id)
+        if (version !== sessionVersion || floorplan.id !== get().floorplan?.id) return
+        ++panelRequest
+        set({ houseMode: mode })
+      } catch (err) {
+        if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
+      }
+    },
+
     triggerScene: async (sceneId, release = []) => {
       if (get().role === 'guest') return
       const request = sessionVersion
@@ -1098,9 +1144,9 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         set((s) => ({
           rightTab: 'scenes',
           sceneRuns: [run, ...s.sceneRuns.filter((r) => r.runId !== run.runId)],
-          lastSceneKey: key,
           timeOfDay: key === 'sleep' ? 'night' : key === 'home' ? 'sunset' : s.timeOfDay,
         }))
+        void get().refreshLogsAndRuns()
         const result = run.status === 'skipped' ? '已跳过' : '已触发'
         get().pushToast('info', `${result}「${scene?.name ?? '场景'}」`)
       } catch (err) {
@@ -1203,7 +1249,6 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       const version = sessionVersion
       try {
         await api.setRobotPaused(robot.deviceId, paused)
-        if (version === sessionVersion) set({ followRobot: !paused })
       } catch (err) {
         if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
       }

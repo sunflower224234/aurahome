@@ -14,7 +14,12 @@ export function NewHome({ close }: { close: () => void }) {
   const dialog = useModal()
   const time = useSmartHomeStore((s) => s.timeOfDay)
   const { plans, createBlankRoom } = useSmartHomeStore.getState()
-  const [name, setName] = useState('我的新家')
+  const [name, setName] = useState(() => {
+    const names = new Set(plans.map((plan) => plan.name))
+    let title = '我的新家'
+    for (let i = 2; names.has(title); i++) title = '我的新家 ' + i
+    return title
+  })
   const duplicate = plans.some((p) => p.name === name.trim())
   const [width, setWidth] = useState(800)
   const [height, setHeight] = useState(560)
@@ -32,6 +37,14 @@ export function NewHome({ close }: { close: () => void }) {
       }}>
         <label className="block">户型名称<input required className="glass-field" maxLength={64} value={name} onChange={(e) => setName(e.target.value)} /></label>
         {duplicate && <p role="alert">户型名称已存在</p>}
+        <div className="segments flex" role="group" aria-label="户型尺寸预设">
+          {[[600, 400], [800, 560], [1200, 800]].map(([w,h]) => (
+            <button type="button" className="flex-1" key={w}
+              aria-pressed={width === w && height === h} onClick={() => { setWidth(w); setHeight(h) }}>
+              {w * h / 10000} ㎡
+            </button>
+          ))}
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <label>宽度 (cm)<input required type="number" className="glass-field" min="240" max="5000" step="40"
             value={width || ''} onChange={(e) => setWidth(Number(e.target.value))} /></label>
@@ -57,6 +70,7 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
   const { prepareHome, addPartition, scenes, envRules, devices } = useSmartHomeStore.getState()
   const dialog = useModal()
   const [error, setError] = useState('')
+  const [setup, setSetup] = useState(true)
   const [allRooms, setAllRooms] = useState(false)
   const targets = allRooms ? plan.rooms : [room]
   const smart = panel === 'smart'
@@ -73,11 +87,17 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
         <h2 className="truncate font-bold">{smart ? '智能布置' : '房间设置'} · {allRooms ? '全屋' : room.name}</h2>
         <button type="button" className="glass-btn-secondary glass-icon-button" aria-label="关闭" onClick={close}><X size={16} /></button>
       </header>
-      <form className="min-h-0 space-y-4 overflow-y-auto p-5 text-[13px]" onSubmit={(event) => {
+      <form className="min-h-0 space-y-4 overflow-y-auto p-5 text-[13px]" onSubmit={async (event) => {
         event.preventDefault()
         const values = new FormData(event.currentTarget)
         if (smart) {
-          if (values.has('setup') && values.get('policy') === 'rebuild' && !window.confirm('覆盖已有预设的动作和条件？保存户型后生效。')) return
+          if (values.has('setup') && values.get('policy') === 'rebuild') {
+            const choice = await useSmartHomeStore.getState().ask({
+              title: '重新生成系统预设？', detail: '保存户型时将覆盖预设的动作和条件，自建规则会保留。',
+              confirm: '重新生成', danger: true,
+            })
+            if (choice !== 'confirm') return
+          }
           const codes = values.getAll('kit').map(String)
           const message = prepareHome({ ...plan, smartSetup: values.has('setup'), setupPolicy: values.get('policy') as 'preserve' | 'rebuild' | 'sensors' }, targets.map((r) => r.id), codes)
           if (message) {
@@ -122,13 +142,13 @@ export function HomeSetup({ room, panel, close }: { room: Room; panel: 'room' | 
             })}
           </div>
           <div className="glass-well space-y-2 p-3">
-            <label className="flex items-center gap-2 font-bold"><input name="setup" type="checkbox" defaultChecked />配置全屋感知与联动</label>
-            <select className="glass-field w-full" name="policy" aria-label="联动配置策略">
+            <label className="flex items-center gap-2 font-bold"><input name="setup" type="checkbox" checked={setup} onChange={(e) => setSetup(e.target.checked)} />配置全屋感知与联动</label>
+            <div hidden={!setup}><select className="glass-field w-full" name="policy" aria-label="联动配置策略">
               <option value="preserve">保留已有规则，仅补齐缺失预设</option>
               <option value="sensors">只补齐传感器，不修改规则</option>
               <option value="rebuild">重新生成预设，覆盖预设动作和条件</option>
             </select>
-            <p>按全屋现有设备配置。自建规则会保留。</p>
+            <p className="mt-2">按全屋现有设备配置。自建规则会保留。</p></div>
           </div>
           <p>优先放回原房间未上图的同类设备。全屋共用一台机器人，停靠在充电桩。应用后可撤销，保存时生效。</p>
         </> : <>

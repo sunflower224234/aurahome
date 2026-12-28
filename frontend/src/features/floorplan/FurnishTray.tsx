@@ -9,6 +9,9 @@ import { HomeSetup } from './HomeSetup'
 import { FURNITURE_MIME } from './furnitureGeometry'
 
 const furnitureIcons = { sofa: Sofa, bed: BedDouble, table: Table2, lamp: Lamp, ac: AirVent, curtain: Blinds, humidifier: Droplets }
+const thumbnails: Record<string, string> = {
+  lamp: 'lamp', ac: 'ac', sofa: 'sofa', bed: 'bed', table: 'coffee_table',
+}
 const categoryIcons = { furniture: Armchair, lighting: Lamp, appliance: Cpu, sensor: Cpu }
 
 interface Props {
@@ -19,10 +22,9 @@ interface Props {
 
 export function FurnishTray({ rooms, disabled, onOpenAddType }: Props) {
   const types = useSmartHomeStore((s) => s.types)
-  const filterRoomId = useSmartHomeStore((s) => s.filterRoomId)
-  const { addItemToRoom } = useSmartHomeStore.getState()
+  const roomId = useSmartHomeStore((s) => s.viewTarget)
+  const { addItemToRoom, focusView } = useSmartHomeStore.getState()
   const [panel, setPanel] = useState<'room' | 'smart' | null>(null)
-  const [roomId, setRoomId] = useState(filterRoomId)
   const room = rooms.find((item) => item.id === roomId) ?? rooms[0]
 
   return (
@@ -37,7 +39,7 @@ export function FurnishTray({ rooms, disabled, onOpenAddType }: Props) {
               aria-pressed={room?.id === item.id}
               onClick={() => {
                 playP3RBladeTick()
-                setRoomId(item.id)
+                focusView(item.id)
               }}
             >
               {item.name}
@@ -81,6 +83,7 @@ export function FurnishTray({ rooms, disabled, onOpenAddType }: Props) {
                 <span className="device-medallion" data-category={type.category}>
                   {type.icon_url || <Icon size={20} aria-hidden="true" />}
                 </span>
+                {thumbnails[type.type_code] && <img src={'/assets/' + thumbnails[type.type_code] + '.png'} alt="" draggable={false} />}
                 <strong title={type.display_name}>{type.display_name}</strong>
                 <span className="furnish-size">{type.default_w_cm}×{type.default_h_cm}</span>
               </button>

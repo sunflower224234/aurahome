@@ -7,6 +7,8 @@ import {
   CircleAlert,
   ClipboardList,
   Download,
+  House,
+  PencilRuler,
   Layers,
   LogOut,
   Plus,
@@ -79,6 +81,7 @@ export default function App() {
 }
 
 function ActionDialog({ question }: { question: ActiveQuestion }) {
+  const [typed, setTyped] = useState('')
   const time = useSmartHomeStore((s) => s.timeOfDay)
   const dialog = useModal()
   return (
@@ -88,6 +91,9 @@ function ActionDialog({ question }: { question: ActiveQuestion }) {
       onCancel={(event) => { event.preventDefault(); question.finish('cancel') }}>
       <h2 id="decision-title" className="font-bold">{question.title}</h2>
       <p id="decision-detail" className="mt-2 text-[13px] leading-relaxed text-(--text-secondary)">{question.detail}</p>
+      {question.matchName && <label className="mt-4 block text-sm">输入「{question.matchName}」确认
+        <input autoComplete="off" className="glass-field mt-2 w-full px-3" value={typed} onChange={(e) => setTyped(e.target.value)} />
+      </label>}
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button className="glass-btn-secondary" type="button" onClick={() => question.finish('cancel')}>
           {question.cancel ?? '取消'}
@@ -95,6 +101,7 @@ function ActionDialog({ question }: { question: ActiveQuestion }) {
         {question.alternative && <button type="button" className="glass-btn-secondary"
           onClick={() => question.finish('alternative')}>{question.alternative}</button>}
         <button type="button" className={question.danger ? 'glass-btn-secondary' : 'glass-btn-primary'}
+          disabled={question.matchName !== undefined && typed !== question.matchName}
           data-tone={question.danger ? 'danger' : undefined} onClick={() => question.finish('confirm')}>
           {question.confirm}
         </button>
@@ -175,7 +182,7 @@ function Workspace({ user }: { user: UserProfile }) {
 
       <header className="home-header island">
         <div className="home-identity">
-          <h1 className="p3-brand-tag">AURAHOME</h1>
+          <h1 className="p3-brand-tag" aria-label="AuraHome">AURA<span>HOME</span></h1>
           <span className="home-connection" data-online={wsStatus === 'connected'} role="status">
             <i aria-hidden="true" />
             {wsStatus === 'connected' ? '在线' : wsStatus === 'connecting' ? '连接中' : '重连中'}
@@ -189,7 +196,7 @@ function Workspace({ user }: { user: UserProfile }) {
             disabled={planSaving}
             onClick={(event) => switchMode('monitor', event)}
           >
-            居家控制
+            <House size={16} aria-hidden="true" /> 居家控制
           </button>
           <button
             type="button"
@@ -197,7 +204,7 @@ function Workspace({ user }: { user: UserProfile }) {
             disabled={role !== 'admin' || planSaving}
             onClick={(event) => switchMode('edit', event)}
           >
-            布置房间
+            <PencilRuler size={16} aria-hidden="true" /> 布置房间
           </button>
         </div>
 
