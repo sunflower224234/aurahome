@@ -2021,6 +2021,9 @@ input[type="range"]:disabled { opacity: 0.45; }
 }
 
 .floorplan-3d { position: absolute; inset: 0; }
+.floorplan-3d:not([data-preparing]) .floorplan-3d-loading { display: none; }
+.floorplan-3d[data-preparing] canvas { opacity: 0; }
+.floorplan-3d-loading { position: absolute; inset: 0; pointer-events: none; }
 .floorplan-3d canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 .floorplan-3d-unavailable {
   display: grid;

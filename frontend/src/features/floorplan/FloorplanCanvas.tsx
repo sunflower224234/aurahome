@@ -184,7 +184,11 @@ function PartitionGuide({ plan, view, direction, onDone }: {
   )
 }
 
-export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: () => void; onNewHome: () => void }) {
+export function FloorplanCanvas({ onOpenAddType, onNewHome, onEntryReady }: {
+  onOpenAddType: () => void
+  onNewHome: () => void
+  onEntryReady?: () => void
+}) {
   const floorplan = useSmartHomeStore((s) => s.floorplan)
   const draftPlan = useSmartHomeStore((s) => s.draftPlan)
   const redoHistory = useSmartHomeStore((s) => s.redoHistory)
@@ -843,6 +847,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
                 selectItem={selectItem} toggleOpening={toggleOpening} sendDeviceCommand={sendDeviceCommand}
                 editing={editing} types={types} timeOfDay={timeOfDay} followRobot={followRobot}
                 active={view3d}
+                onEntryReady={onEntryReady}
                 transition={transition}
                 onTransitionComplete={handleTransitionComplete}
                 onMoveFurniture={(id, x_cm, y_cm) => updateDraftFurniture(id, { x_cm, y_cm })}

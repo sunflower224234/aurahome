@@ -96,8 +96,42 @@ export function floorGeometry(plan: PlanSize, polygon: Point[]) {
   return geometry
 }
 
+// Keep a slow model or texture from changing shaders in the middle of a fold.
+export class SceneAssets {
+  private pending = 0
+  private readonly deadline = performance.now() + 4000
+  private frozen = false
+  private readonly deferred: (() => void)[] = []
+
+  load<T>(request: Promise<T>, apply: (value: T) => void, report: (error: unknown) => void) {
+    this.pending++
+    void request.then((value) => {
+      this.pending--
+      if (this.frozen) this.deferred.push(() => apply(value))
+      else apply(value)
+    }, (error) => {
+      this.pending--
+      report(error)
+    })
+  }
+
+  get waiting() {
+    return this.pending > 0 && performance.now() < this.deadline
+  }
+
+  freeze() {
+    this.frozen = true
+  }
+
+  resume() {
+    this.frozen = false
+    for (const apply of this.deferred) apply()
+    this.deferred.length = 0
+  }
+}
+
 // Each texture is shared by the rooms of one renderer and disposed with that renderer.
-export function createFloorTextureCache(onLoad: (key: FloorTextureKey, texture: THREE.Texture) => void) {
+export function createFloorTextureCache(assets: SceneAssets, onLoad: (key: FloorTextureKey, texture: THREE.Texture) => void) {
   const loader = new THREE.ImageLoader()
   const textures = new Map<FloorTextureKey, THREE.Texture>()
   return (key: FloorTextureKey) => {
@@ -114,7 +148,7 @@ export function createFloorTextureCache(onLoad: (key: FloorTextureKey, texture: 
     let active = true
     const deactivate = () => { active = false }
     texture.addEventListener('dispose', deactivate)
-    loader.load(`/assets/${key}.png`, (image) => {
+    assets.load(loader.loadAsync(`/assets/${key}.png`), (image) => {
       if (!active) return
       texture.removeEventListener('dispose', deactivate)
       // Release the fallback's immutable GPU storage before uploading the full-size image.
@@ -122,6 +156,8 @@ export function createFloorTextureCache(onLoad: (key: FloorTextureKey, texture: 
       texture.image = image
       texture.needsUpdate = true
       onLoad(key, texture)
+    }, (error) => {
+      if (active) console.warn('地板贴图加载失败，保留基础颜色', key, error)
     })
     return texture
   }

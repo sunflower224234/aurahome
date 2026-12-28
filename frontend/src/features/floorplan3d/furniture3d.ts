@@ -3,6 +3,7 @@ import type { DeviceProjection, DeviceType, FloorPlanSnapshot, PlacedFurniture, 
 import { designWindows, sceneDecor, dockClearance, furnitureBounds } from '../floorplan/furnitureGeometry'
 import { box, canvasTexture, cmToWorld, containsPoint, floorGeometry, kelvinToHex, polygonBounds, solid } from './sceneHelpers'
 import type { ProceduralPbr } from './proceduralPbr'
+import type { SceneAssets } from './sceneHelpers'
 import { buildCustomFurnitureMesh, customModelUrl } from './modelResolver3d'
 import { easeFold } from './origamiTransition3d'
 import { roundedTile } from './cleaningOverlay3d'
@@ -774,7 +775,7 @@ function placementGrid(plan: FloorPlanSnapshot) {
   return grid
 }
 
-export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr, types: DeviceType[] = []) {
+export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr, types: DeviceType[], assets: SceneAssets) {
   const group = new THREE.Group()
   group.name = 'Furniture'
   const m = makeMaterials(textures)
@@ -875,7 +876,7 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr,
     }
     fixtures.set(item.id, fixture)
     const attachCustom = () => {
-      const model = buildCustomFurnitureMesh(visual, item, type, w, d, m, textures.halation())
+      const model = buildCustomFurnitureMesh(visual, item, type, w, d, m, textures.halation(), assets)
       fixture.sync = model.sync
       fixture.tick = model.tick
       fixture.setLampBoost = model.setLampBoost
@@ -1083,6 +1084,19 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr,
     return { fixture, stagger: THREE.MathUtils.clamp(diag, 0, 1) * 0.34 }
   })
 
+  // Three keys its shaders by light count. Keep a dark slot for each point light
+  // while its parent is folded away, without drawing the hidden furniture.
+  const lightSlots: { owner: THREE.Group; slot: THREE.PointLight }[] = []
+  for (const owner of [stagingWrap, ...fixtureOrder.map(({ fixture }) => fixture.root)]) {
+    owner.traverseVisible((node) => {
+      if (!(node instanceof THREE.PointLight)) return
+      const slot = new THREE.PointLight(0xffffff, 0)
+      slot.visible = false
+      group.add(slot)
+      lightSlots.push({ owner, slot })
+    })
+  }
+
   return {
     group, materials: Object.values(m),
     setFold(progress: number) {
@@ -1113,6 +1127,7 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr,
       }
       const stagingU = done ? 1 : THREE.MathUtils.clamp((progress - 0.1) / 0.85, 0, 1)
       stagingWrap.visible = stagingU > 0.005
+      for (const { owner, slot } of lightSlots) slot.visible = !owner.visible
       stagingWrap.scale.setScalar(stagingU >= 0.999 ? 1 : Math.max(0.001, Math.min(1, easeFold(stagingU))))
     },
     syncPositions(snapshot: FloorPlanSnapshot) {

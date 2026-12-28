@@ -18,7 +18,7 @@ import type { FurnitureHit, PropHit } from './furniture3d'
 import { buildCleaningOverlay } from './cleaningOverlay3d'
 import { attachOrigamiClayAndEdges, rangeProgress } from './origamiTransition3d'
 import { createProceduralPbr } from './proceduralPbr'
-import { TIME_OF_DAY_PRESETS, cmToWorld, createArchEnvironment, disposeScene, polygonBounds, roomAt, visibleBounds } from './sceneHelpers'
+import { SceneAssets, TIME_OF_DAY_PRESETS, cmToWorld, createArchEnvironment, disposeScene, polygonBounds, roomAt, visibleBounds } from './sceneHelpers'
 
 type CameraPresetId = 'overview' | number | 'top'
 export type CameraPreset = { id: CameraPresetId; room?: Room }
@@ -45,6 +45,7 @@ type Props = {
   timeOfDay?: TimeOfDay
   followRobot?: boolean
   active?: boolean
+  onEntryReady?: () => void
   transition?: TransitionRequest | null
   onTransitionComplete?: (mode: TransitionMode, requestId: number) => void
   onMoveFurniture: (id: number, x_cm: number, y_cm: number) => boolean
@@ -267,8 +268,9 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   scene.environmentIntensity = initialMood.envIntensity
 
   const pbr = createProceduralPbr()
-  const architecture = buildArchitecture(plan, guest, pbr)
-  const furniture = buildFurniture(plan, pbr, props.types)
+  const assets = new SceneAssets()
+  const architecture = buildArchitecture(plan, guest, pbr, assets)
+  const furniture = buildFurniture(plan, pbr, props.types, assets)
   const overlay = buildCleaningOverlay(plan)
   const blueprint = createBlueprintSheet(plan, guest, renderer.capabilities.getMaxAnisotropy())
   const origami = attachOrigamiClayAndEdges([architecture.group, furniture.group], plan, guest, timeOfDay)
@@ -378,6 +380,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     toDest: CameraDestination
   }
   let activeTransition: ActiveTransition | null = null
+  let warmup: 'cold' | 'compiling' | 'compiled' | 'ready' = 'cold'
   let lastTransitionId = 0
   let debugHold: { u: number; mode: Exclude<TransitionMode, 'none'> } | null = null
   let settledIn2D = false
@@ -442,10 +445,48 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     controls.enabled = true
   }
 
-  function finishTransition(cancelled = false) {
+  function prepareTransition(transition: ActiveTransition) {
+    if (assets.waiting) return
+    const { mode, fromDest, toDest } = transition
+    if (warmup === 'cold') {
+      // Compile against the composer's linear target, not the sRGB screen.
+      warmup = 'compiling'
+      assets.freeze()
+      renderer.setRenderTarget(composer.readBuffer)
+      // Match the fullscreen triangle's lack of vertex normals (part of the shader key).
+      const geometry = new THREE.PlaneGeometry().deleteAttribute('normal')
+      const quad = new THREE.Mesh(geometry, [gtaoPass.gtaoMaterial, gtaoPass.pdMaterial])
+      const postShaders = renderer.compileAsync(quad, camera)
+      geometry.dispose()
+      applyTransitionVisuals(0.4, mode, elapsed, fromDest, toDest)
+      const translucent = renderer.compileAsync(scene, camera)
+      applyTransitionVisuals(0.8, mode, elapsed, fromDest, toDest)
+      const opaque = renderer.compileAsync(scene, camera)
+      renderer.setRenderTarget(null)
+      void Promise.all([postShaders, translucent, opaque]).then(() => { warmup = 'compiled' })
+      return
+    }
+    if (warmup !== 'compiled') return
+
+    // Exercise shadow, transparent floor, opaque furniture and post-processing
+    // passes before presenting the starting pose. No warm-up pose reaches the screen.
+    for (const u of [0.4, 0.8, mode === 'to-2d' ? 1 : 0]) {
+      applyTransitionVisuals(u, mode, elapsed, fromDest, toDest)
+      architecture.updateCutaway(camera.position, controls.target, 2, u < 0.74)
+      renderer.shadowMap.needsUpdate = true
+      composer.render(0)
+    }
+    warmup = 'ready'
+    delete host.dataset.preparing
+    previous = performance.now()
+  }
+
+  function finishTransition() {
     if (!activeTransition) return
     const finished = activeTransition
     activeTransition = null
+    assets.resume()
+    delete host.dataset.preparing
     if (finished.mode === 'to-2d') {
       settledIn2D = true
       applyTransitionVisuals(0, 'to-2d', elapsed, finished.fromDest, finished.toDest)
@@ -460,8 +501,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
       architecture.updateCutaway(camera.position, controls.target, 2, false)
       renderer.shadowMap.needsUpdate = true
     }
-    if (!cancelled) current().onTransitionComplete?.(finished.mode, finished.id)
-    else current().onTransitionComplete?.(finished.mode, finished.id)
+    current().onTransitionComplete?.(finished.mode, finished.id)
   }
 
   function startTransition(request: TransitionRequest) {
@@ -525,7 +565,11 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     applyTransitionVisuals(request.mode === 'to-2d' ? 1 : 0, request.mode, elapsed, fromDest, toDest)
     architecture.updateCutaway(camera.position, controls.target, 2, request.mode !== 'to-2d')
     renderer.shadowMap.needsUpdate = true
-    if (fitted) composer.render()
+    if (warmup !== 'ready') host.dataset.preparing = 'true'
+    else {
+      assets.freeze()
+      if (fitted) composer.render()
+    }
   }
 
   const updateCamera = (dt: number) => {
@@ -613,7 +657,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
         }
       }
     }
-    composer.render()
+    if (!activeTransition) composer.render()
   }
 
   const raycaster = new THREE.Raycaster()
@@ -796,7 +840,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
   }
   const onDown = (event: PointerEvent) => {
     if (activeTransition) {
-      finishTransition(true)
+      finishTransition()
       return
     }
     if (drag || !event.isPrimary || event.button !== 0) return
@@ -859,12 +903,12 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     monitorAction(state, item)?.run()
   }
   const onWheelInterrupt = () => {
-    if (activeTransition) finishTransition(true)
+    if (activeTransition) finishTransition()
   }
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape' && activeTransition) {
       event.preventDefault()
-      finishTransition(true)
+      finishTransition()
       return
     }
     if (event.key.toLowerCase() !== 'r' || event.repeat || event.metaKey || event.ctrlKey || event.altKey || drag
@@ -919,6 +963,8 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
       blueprint.updatePlan(activePlan)
       origami.setTheme(state.timeOfDay ?? timeOfDay)
       activeTransition = null
+      assets.resume()
+      delete host.dataset.preparing
       debugHold = { u: THREE.MathUtils.clamp(u, 0, 1), mode }
       controls.enabled = false
       const overDest = overheadPlanDestination(activePlan, guest, camera, Math.max(320, host.clientWidth), Math.max(240, host.clientHeight))
@@ -988,6 +1034,12 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     }
 
     if (activeTransition) {
+      if (warmup !== 'ready') {
+        prepareTransition(activeTransition)
+        return
+      }
+      // Warm the scene behind the opening door, then play from frame zero.
+      if (state.onEntryReady && activeTransition.mode === 'intro') return
       activeTransition.elapsed += transDt
       const raw = THREE.MathUtils.clamp(activeTransition.elapsed / activeTransition.durationSec, 0, 1)
       const u = activeTransition.mode === 'to-2d' ? 1 - raw : raw
@@ -997,7 +1049,7 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
       shadowTick += 1
       if (cutaway || doors || lightMoved || shadowTick % 3 === 0) renderer.shadowMap.needsUpdate = true
       composer.render(dt)
-      if (raw >= 1) finishTransition(false)
+      if (raw >= 1) finishTransition()
       return
     }
 
@@ -1028,12 +1080,13 @@ function createScene(host: HTMLDivElement, tooltip: HTMLDivElement, popover: HTM
     dropPosition,
     runTransition: startTransition,
     focus(preset: CameraPreset) {
-      if (activeTransition) finishTransition(true)
+      if (activeTransition) finishTransition()
       framingPreset = preset
       destination = cameraDestination(plan, guest, preset, camera)
     },
     dispose() {
       renderer.setAnimationLoop(null)
+      delete host.dataset.preparing
       if (debugWindow.__auraIntroDebug) delete debugWindow.__auraIntroDebug
       resize.disconnect()
       controls.removeEventListener('start', stopPreset)
@@ -1088,11 +1141,15 @@ export default function Floorplan3DCanvas(props: Props) {
   useEffect(() => { latest.current = props }, [props])
   useEffect(() => {
     if (!hasGeometry) return
-    const mounted = createScene(host.current!, tooltip.current!, popover.current!, () => latest.current)
-    runtime.current = mounted
-    setUnavailable(mounted === null)
+    // A replaced mount (including StrictMode's first pass) needs no WebGL context.
+    const frame = requestAnimationFrame(() => {
+      runtime.current = createScene(host.current!, tooltip.current!, popover.current!, () => latest.current)
+      latest.current.onEntryReady?.()
+      setUnavailable(runtime.current === null)
+    })
     return () => {
-      mounted?.dispose()
+      cancelAnimationFrame(frame)
+      runtime.current?.dispose()
       runtime.current = null
     }
   }, [geometryKey, hasGeometry, role])
@@ -1140,6 +1197,7 @@ export default function Floorplan3DCanvas(props: Props) {
   const action = item && !editing ? monitorAction(props, item) : undefined
   return (
     <div className="floorplan-3d" ref={host} onDragOver={onDragOver} onDrop={onDrop}>
+      {!props.onEntryReady && <p className="floorplan-3d-unavailable floorplan-3d-loading" role="status">正在准备 3D 沙盘…</p>}
       <div className="tooltip-3d" role="tooltip" hidden ref={tooltip} />
       <div className="world-popover-3d" role="group" aria-label={item?.name} hidden ref={popover}
         data-furniture-id={item && (editActions || action || canEnterEdit) ? item.id : undefined}>

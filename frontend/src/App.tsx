@@ -52,29 +52,43 @@ const TAB_WATERMARK = {
   robot: { word: 'SWEEP', num: '04' },
 } as const
 
+type EntryPhase = 'idle' | 'preparing' | 'opening'
+
 export default function App() {
   const authStatus = useSmartHomeStore((s) => s.authStatus)
   const currentUser = useSmartHomeStore((s) => s.currentUser)
   const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
   const { checkSession } = useSmartHomeStore.getState()
-  const prevAuthRef = useRef(authStatus)
+  const [entry, setEntry] = useState<EntryPhase>('idle')
+  const entering = entry !== 'idle'
+  const openDoor = () => setEntry(phase => phase === 'preparing' ? 'opening' : phase)
 
   useEffect(() => {
+    const unsubscribe = useSmartHomeStore.subscribe((state, previous) => {
+      if (state.authStatus === previous.authStatus) return
+      const signedIn = previous.authStatus === 'unauthenticated' && state.authStatus === 'authenticated'
+      setEntry(signedIn && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'preparing' : 'idle')
+    })
     void checkSession()
+    return unsubscribe
   }, [checkSession])
 
   useEffect(() => {
-    if (prevAuthRef.current === 'unauthenticated' && authStatus === 'authenticated') {
-      triggerP3RTransition('glass-shatter', 'AURAHOME', 'LINK START', '03')
-    }
-    prevAuthRef.current = authStatus
-  }, [authStatus])
+    if (entry !== 'preparing') return
+    // Empty homes have no WebGL canvas. Slow connections must not block entry either.
+    const timer = window.setTimeout(openDoor, 1500)
+    return () => window.clearTimeout(timer)
+  }, [entry])
 
   return (
     <>
       {authStatus === 'checking' && <AuthSplash />}
-      {authStatus === 'unauthenticated' && <LoginScreen />}
-      {authStatus === 'authenticated' && currentUser && <Workspace user={currentUser} />}
+      {(authStatus === 'unauthenticated' || entering) && (
+        <LoginScreen entering={entering} opening={entry === 'opening'} onEntered={() => setEntry('idle')} />
+      )}
+      {authStatus === 'authenticated' && currentUser && (
+        <Workspace user={currentUser} onEntryReady={entering ? openDoor : undefined} />
+      )}
       <P3RTransitionStage timeOfDay={timeOfDay} />
     </>
   )
@@ -110,7 +124,7 @@ function ActionDialog({ question }: { question: ActiveQuestion }) {
   )
 }
 
-function Workspace({ user }: { user: UserProfile }) {
+function Workspace({ user, onEntryReady }: { user: UserProfile; onEntryReady?: () => void }) {
   const role = useSmartHomeStore((s) => s.role)
   const timeOfDay = useSmartHomeStore((s) => s.timeOfDay)
   const soundOn = useSmartHomeStore((s) => s.soundOn)
@@ -177,7 +191,7 @@ function Workspace({ user }: { user: UserProfile }) {
   }
 
   return (
-    <div className="home-shell" data-time={timeOfDay} data-mode={mode}>
+    <div className="home-shell" data-time={timeOfDay} data-mode={mode} inert={Boolean(onEntryReady)}>
       <P3RBackdrop timeOfDay={timeOfDay} variant="workspace" />
 
       <header className="home-header island">
@@ -315,7 +329,7 @@ function Workspace({ user }: { user: UserProfile }) {
         <SidebarCatalog onNewHome={openNewHome} />
 
         <main className="home-center" aria-label="户型沙盘">
-          <FloorplanCanvas onNewHome={openNewHome} onOpenAddType={() => setAddTypeOpen(true)} />
+          <FloorplanCanvas onEntryReady={onEntryReady} onNewHome={openNewHome} onOpenAddType={() => setAddTypeOpen(true)} />
         </main>
 
         <aside className="island home-inspector" aria-label="设备与自动化">

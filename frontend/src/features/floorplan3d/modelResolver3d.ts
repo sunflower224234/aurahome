@@ -4,6 +4,7 @@ import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js'
 import type { DeviceProjection, DeviceType, PlacedFurniture } from '../../types/smarthome'
 import type { FurnitureMaterials } from './furniture3d'
+import type { SceneAssets } from './sceneHelpers'
 import { box, disposeScene, kelvinToHex, onSceneDispose, solid } from './sceneHelpers'
 
 type State = DeviceProjection['current_state']
@@ -210,7 +211,7 @@ function prototypeCategory(category: string | undefined, name: string) {
 }
 
 export function buildCustomFurnitureMesh(root: THREE.Group, item: PlacedFurniture, deviceType: DeviceType | undefined,
-  w: number, d: number, materials: FurnitureMaterials, halationAlpha: THREE.Texture): Animation {
+  w: number, d: number, materials: FurnitureMaterials, halationAlpha: THREE.Texture, assets: SceneAssets): Animation {
   const fallbackGroup = new THREE.Group()
   const effects = new THREE.Group()
   root.add(fallbackGroup, effects)
@@ -263,7 +264,7 @@ export function buildCustomFurnitureMesh(root: THREE.Group, item: PlacedFurnitur
     }
     lease.release()
   })
-  void lease.promise.then(({ scene, animations }) => {
+  assets.load(lease.promise, ({ scene, animations }) => {
     if (disposed) return
     const bounds = new THREE.Box3().setFromObject(scene)
     if (bounds.isEmpty()) return
@@ -294,6 +295,8 @@ export function buildCustomFurnitureMesh(root: THREE.Group, item: PlacedFurnitur
     disposeScene(fallbackGroup, { shared: new Set(Object.values(materials)) })
     fallbackGroup.clear()
     dirty = true
-  }, () => {})
+  }, (error) => {
+    if (!disposed) console.warn('模型加载失败，保留内置外观', item.type_code, error)
+  })
   return animation
 }

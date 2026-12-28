@@ -4,7 +4,7 @@ import {
   TIME_OF_DAY_PRESETS, box, canvasTexture, cmToWorld, containsPoint, createFloorTextureCache, designWindows,
   floorGeometry, roomFloorAssetKey, solid, visibleBounds,
 } from './sceneHelpers'
-import type { FloorTextureKey } from './sceneHelpers'
+import type { FloorTextureKey, SceneAssets } from './sceneHelpers'
 import { deriveFloorRoughness } from './proceduralPbr'
 import type { ProceduralPbr } from './proceduralPbr'
 import { easeFold } from './origamiTransition3d'
@@ -282,7 +282,7 @@ function galleryPrint(botanical: boolean) {
   return new THREE.MeshStandardMaterial({ map, roughness: 0.93 })
 }
 
-export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textures: ProceduralPbr) {
+export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textures: ProceduralPbr, assets: SceneAssets) {
   const group = new THREE.Group()
   group.name = 'Architecture'
   const bounds = visibleBounds(plan, guest)
@@ -342,7 +342,7 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
 
   const floorMaterials = new Map<FloorTextureKey, THREE.MeshPhysicalMaterial>()
   const floorMeshes: THREE.Mesh[] = []
-  const textureFor = createFloorTextureCache((key, loaded) => {
+  const textureFor = createFloorTextureCache(assets, (key, loaded) => {
     const material = floorMaterials.get(key)!
     material.roughnessMap = deriveFloorRoughness(loaded, key)
     material.needsUpdate = true
