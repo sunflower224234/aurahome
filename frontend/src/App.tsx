@@ -287,6 +287,8 @@ function Workspace({ user }: { user: UserProfile }) {
                 <button
                   key={id}
                   type="button"
+                  disabled={role === 'guest' && id !== 'inspector'}
+                  title={role === 'guest' && id !== 'inspector' ? '访客仅可控制公共区域的灯具' : undefined}
                   onClick={() => {
                     if (rightTab !== id) playP3RBladeTick()
                     setRightTab(id)
