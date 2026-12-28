@@ -1,13 +1,17 @@
 import json
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic, sleep
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from starlette.websockets import WebSocketDisconnect
 
 from backend.app.main import create_app
@@ -78,7 +82,31 @@ def bearer(session):
 
 @pytest.fixture
 def database_url(tmp_path):
-    return f"sqlite:///{(tmp_path / 'demo.sqlite3').as_posix()}"
+    server = os.getenv("HOMEWRIGHT_TEST_MYSQL_URL")
+    if not server:
+        yield f"sqlite:///{(tmp_path / 'demo.sqlite3').as_posix()}"
+        return
+
+    url = make_url(server)
+    if url.drivername != "mysql+pymysql" or url.database:
+        pytest.fail("HOMEWRIGHT_TEST_MYSQL_URL 必须使用 mysql+pymysql 且不能指定已有数据库")
+    name = f"homewright_test_{uuid4().hex}"
+    admin = create_engine(url)
+    try:
+        with admin.connect() as conn:
+            conn.exec_driver_sql(f"CREATE DATABASE {name} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
+            try:
+                conn.exec_driver_sql(f"USE {name}")
+                schema = CONTRACTS.parents[1] / "sql" / "schema.sql"
+                for statement in schema.read_text(encoding="utf-8").split(";"):
+                    if statement.strip():
+                        conn.exec_driver_sql(statement)
+                conn.commit()
+                yield url.set(database=name).render_as_string(hide_password=False)
+            finally:
+                conn.exec_driver_sql(f"DROP DATABASE {name}")
+    finally:
+        admin.dispose()
 
 
 @pytest.fixture
@@ -405,7 +433,8 @@ def test_auth_required_lockout_and_current_user(client, monkeypatch):
         assert (revoked.value.code, revoked.value.reason) == (4401, "UNAUTHORIZED")
 
 
-def test_auth_persistence_and_sqlite_model_column_upgrade(database_url, tmp_path):
+def test_auth_persistence_and_sqlite_model_column_upgrade(tmp_path):
+    database_url = f"sqlite:///{(tmp_path / 'demo.sqlite3').as_posix()}"
     with TestClient(create_app(database_url)) as client:
         session = login(client)
         expect(client.post("/api/demo/reset", json={"preset": "full"}))

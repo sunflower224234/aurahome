@@ -176,6 +176,14 @@ python -m pytest backend/tests -v
 docker compose config -q
 ```
 
+### MySQL 8 集成测试
+
+默认测试使用临时 SQLite 文件。若要验证 MySQL，请在独立测试实例上使用具备建库、删库权限的测试账号，并设置环境变量 `HOMEWRIGHT_TEST_MYSQL_URL`，格式为 `mysql+pymysql://user:password@127.0.0.1:3306/`。密码中的特殊字符需要做 URL 编码。请将数据库名留空。
+
+在仓库根目录运行 `python -m pytest backend/tests -q`。每个通用用例创建独立的 `homewright_test_<随机标识>` 库，执行 `sql/schema.sql`，结束后删除该库。SQLite 旧表升级用例始终使用临时 SQLite 文件。测试不使用应用的 `DATABASE_URL` 作为测试库地址。
+
+本机运行应用时，另行创建空库并将后端的 `DATABASE_URL` 设为带库名的连接地址，例如 `mysql+pymysql://user:password@127.0.0.1:3306/aurahome?charset=utf8mb4`。后端启动时会自动建表并初始化演示数据。
+
 ---
 
 ## 项目成员与文档
