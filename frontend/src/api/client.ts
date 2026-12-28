@@ -52,7 +52,7 @@ export function setUnauthorizedHandler(fn: () => void) {
   unauthorizedHandler = fn
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   const version = authVersion
   const token = getAuthToken()
@@ -92,6 +92,7 @@ async function recentHistory<T>(
 }
 
 export const api = {
+  getDatabase: () => request<{ database: { engine: 'mysql' | 'sqlite'; fallback: boolean } }>('/api/health?details=true'),
   me: () => request<Omit<AuthSession, 'token'> & { authenticated: true }>('/api/auth/me'),
   login: (username: string, password: string) =>
     request<AuthSession>(LOGIN_PATH, {
@@ -190,16 +191,18 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  planRobot: (robotId: string, floorPlanId: number, plan_revision: number, targetRoomId: number | null = null) =>
+  planRobot: (robotId: string, floorPlanId: number, plan_revision: number, targetRoomId: number | null = null, selection?: import('../types/smarthome').Selection) =>
     request<RobotPlanResponse>(`/api/robots/${encodeURIComponent(robotId)}/plan`, {
       method: 'POST',
-      body: JSON.stringify({ floorPlanId, plan_revision, targetRoomId }),
+      body: JSON.stringify({ floorPlanId, plan_revision, targetRoomId, ...selection }),
     }),
   startRobot: (robotId: string, taskId: string, plan_revision: number) =>
     request<{ taskId: string; status: string }>(`/api/robots/${encodeURIComponent(robotId)}/tasks`, {
       method: 'POST',
       body: JSON.stringify({ taskId, plan_revision }),
     }),
+  setRobotPaused: (robotId: string, paused: boolean) =>
+    request<RobotTrack>(`/api/robots/${encodeURIComponent(robotId)}/${paused ? 'pause' : 'resume'}`, { method: 'POST' }),
   stopRobot: (robotId: string) =>
     request<RobotTrack>(`/api/robots/${encodeURIComponent(robotId)}/stop`, { method: 'POST' }),
   returnRobot: (robotId: string) =>

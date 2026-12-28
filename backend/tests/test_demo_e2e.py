@@ -225,7 +225,7 @@ def test_full_blank_reset_geometry_and_atomic_furniture_import(client):
     served = expect(client.get("/api/floorplans/1"))
     shape = example("01-floorplan-snapshot.json")["successExample"]["response"]
     assert set(served) == set(shape)
-    assert served["name"] == "三口之家 110㎡ 演示户型"
+    assert served["name"] == "三口之家 68㎡ 演示户型"
     assert [room["id"] for room in served["rooms"]] == [101, 102, 103]
     cursor = expect(client.get("/api/state/snapshot"))["seq"]
     assert expect(client.post("/api/demo/reset", json={"preset": "blank"})) == {"preset": "blank"}
@@ -752,7 +752,7 @@ def test_e2_open_closed_doors_path_contract_and_active_map_lock(client):
     opened = expect(new_plan(client), 201)
     requested = example("04-robot-plan-pose.json")["successExample"]
     assert set(opened) == set(requested["response"])
-    assert opened["grid"]["blockedEdges"]
+    assert opened["grid"]["robotRadiusCm"] == 16
     validate_routes(opened)
     plan = expect(client.get("/api/floorplans/1"))
     for opening in plan["openings"]:
@@ -761,7 +761,11 @@ def test_e2_open_closed_doors_path_contract_and_active_map_lock(client):
     assert changed["plan_revision"] == 2
     closed = expect(new_plan(client, 2), 201)
     validate_routes(closed)
-    assert opened["reachableTargetCellCount"] - closed["reachableTargetCellCount"] >= 100
+    # Check both rooms directly. Cell counts depend on robot dimensions and floor-standing props.
+    assert opened["reachableTargetCellCount"] > closed["reachableTargetCellCount"]
+    assert any(c >= 15 and r < 9 for r, c in opened["coveragePath"])
+    assert any(c >= 15 and r >= 9 for r, c in opened["coveragePath"])
+    assert all(c < 15 for r, c in closed["coveragePath"])
     error(new_plan(client, 2, 103), 422, "NO_REACHABLE_TARGET")
     error(client.post(f"{ROBOT}/tasks", json={"taskId": opened["taskId"], "plan_revision": 1}),
           409, "PLAN_REVISION_MISMATCH")
@@ -772,7 +776,7 @@ def test_e2_open_closed_doors_path_contract_and_active_map_lock(client):
     assert trace["pose"]["state"] == "cleaning" and trace["pose"]["plan_revision"] == 2
     error(client.put("/api/floorplans/1", json=changed), 409, "PLAN_LOCKED")
     error(client.delete("/api/furniture/209", params={"plan_revision": 2}), 409, "PLAN_LOCKED")
-    assert expect(client.post(f"{ROBOT}/stop"))["pose"]["state"] == "completed"
+    assert expect(client.post(f"{ROBOT}/stop"))["pose"]["state"] == "cancelled"
     assert expect(client.put("/api/floorplans/1", json=changed))["plan_revision"] == 3
 
 
@@ -791,12 +795,14 @@ def test_e2_low_battery_returns_charges_and_unlocks(database_url):
                     if seen[-1]["state"] == "charging":
                         floor = expect(client.get("/api/floorplans/1"))
                         error(client.put("/api/floorplans/1", json=floor), 409, "PLAN_LOCKED")
-                    if seen[-1]["state"] == "completed":
+                    if seen[-1]["state"] == "cleaning" and any(p["state"] == "charging" for p in seen):
                         break
         assert [pose["stepIndex"] for pose in seen] == list(range(len(seen)))
-        assert list(dict.fromkeys(pose["state"] for pose in seen)) == ["cleaning", "returning", "charging", "completed"]
+        assert list(dict.fromkeys(pose["state"] for pose in seen)) == ["cleaning", "returning", "charging"]
+        assert seen[-1]["state"] == "cleaning" and seen[-1]["battery"] == 100
+        expect(client.post(f"{ROBOT}/stop"))
         track = expect(client.get(f"{ROBOT}/trajectory"))
-        assert track["pose"]["battery"] == 100 and track["trace"][-1] == [60, 60]
+        assert track["pose"]["state"] == "cancelled" and [60, 60] in track["trace"][1:]
         assert 0 < len(track["cleanedCells"]) < plan["reachableTargetCellCount"]
         assert expect(client.get("/api/state/snapshot"))["robotTracks"] == [track]
         assert expect(client.put("/api/floorplans/1", json=floor))["plan_revision"] == 2
@@ -837,7 +843,7 @@ def test_e2_complete_coverage_then_manual_recall(client):
     wait_for(lambda: latest_track()["pose"]["stepIndex"] >= 1)
     recalled = expect(client.post(f"{ROBOT}/return"), 202)
     assert recalled["pose"]["state"] == "returning"
-    wait_for(lambda: latest_track()["pose"]["state"] == "completed")
+    wait_for(lambda: latest_track()["pose"]["state"] == "cancelled")
     assert latest_track()["trace"][-1] == [20, 20]
     assert len(latest_track()["cleanedCells"]) < 6
 
@@ -1034,6 +1040,7 @@ def test_setup_keeps_custom_scene_even_when_named_like_a_preset(client):
     path = f"/api/floorplans/{plan['id']}"
     for _ in range(2):
         plan = expect(client.put(path, json={**plan, "smartSetup": True}))
+    expect(client.put(path, json={**plan, "smartSetup": True, "setupPolicy": "rebuild"}))
     assert expect(client.get(f"/api/scenes/{scene['id']}")) == scene
     assert len([s for s in expect(client.get("/api/scenes")) if s["roomId"] == room]) == 3
 
@@ -1145,3 +1152,125 @@ def test_env_logs_use_recorded_room_before_limit_and_keep_global_entries(client)
     assert [row["roomId"] for row in expect(client.get(path))] == [102, 102]
     assert [row["roomId"] for row in expect(client.get(path + "&roomId=101"))] == [None, 101]
     assert client.get(path + "&roomId=0").status_code == 422
+
+
+@pytest.mark.parametrize("scene_id,mode", [(2, "离家模式"), (3, "睡眠模式")])
+def test_house_mode_persists_until_exit(client, scene_id, mode):
+    change_sensor(client, "sensor-lux-living-01", value=30)
+    change_sensor(client, "sensor-humidity-living-01", value=82)
+    wait_for(lambda: state(client, LAMP)["current_state"]["power"] and state(client, AC)["current_state"]["power"])
+    assert wait_scene(client, run_scene(client, scene_id))["status"] == "success"
+    assert expect(client.get("/api/floorplans/1/mode"))["mode"] == mode
+    for _ in range(3):
+        change_sensor(client, "sensor-lux-living-01", value=20)
+        sleep(.15)
+        assert not state(client, LAMP)["current_state"]["power"]
+        if scene_id == 2:
+            assert not state(client, AC)["current_state"]["power"]
+    expect(client.delete("/api/floorplans/1/mode"))
+    wait_for(lambda: state(client, LAMP)["current_state"]["power"])
+
+
+def test_smart_setup_respects_custom_edits(client):
+    edited = expect(client.get("/api/scenes/1"))
+    edited["actions_config"][-1]["delay_ms"] = 12345
+    edited = expect(client.put("/api/scenes/1", json=edited))
+    floor = expect(client.get("/api/floorplans/1"))
+    saved = expect(client.put("/api/floorplans/1", json={**floor, "smartSetup": True}))
+    assert expect(client.get("/api/scenes/1")) == edited
+    expect(client.put("/api/floorplans/1", json={**saved, "smartSetup": True, "setupPolicy": "rebuild"}))
+    assert expect(client.get("/api/scenes/1"))["actions_config"][-1]["delay_ms"] != 12345
+
+
+def test_archive_restores_new_bindings_and_removes_only_copy(client):
+    backup = expect(client.get("/api/floorplans/1/backup"))
+    original = expect(client.get("/api/floorplans/1"))
+    copy = expect(client.post("/api/restore", json=backup), 201)
+    assert copy["id"] != 1
+    assert len(copy["furniture"]) == len(original["furniture"])
+    ids = {i["deviceId"] for i in copy["furniture"] if i["deviceId"]}
+    assert ids and not ids.intersection(i["deviceId"] for i in original["furniture"])
+    scenes = [r for r in expect(client.get("/api/scenes")) if r["id"] > 3]
+    assert len(scenes) == 3 and all(a["deviceId"] in ids for r in scenes for a in r["actions_config"])
+    assert client.delete(f"/api/floorplans/{copy['id']}?plan_revision=1").status_code == 204
+    assert expect(client.get("/api/floorplans/1")) == original
+    assert len(expect(client.get("/api/scenes"))) == 3
+
+
+def test_windows_zones_and_room_sequence(client):
+    floor = expect(client.get("/api/floorplans/1"))
+    wall = next(w for w in floor["walls"] if w["start"]["y_cm"] == w["end"]["y_cm"] == 0)
+    wall["windows"] = [{"start": 250, "end": 350}]
+    error(client.put("/api/floorplans/1", json=floor), 422, "INVALID_GEOMETRY")
+    wall["windows"] = [{"start": 95, "end": 185}]
+    zone = {"x": 180, "y": 180, "width": 80, "height": 80}
+    floor["exclusions"] = [zone]
+    saved = expect(client.put("/api/floorplans/1", json=floor))
+    assert saved["exclusions"] == [zone]
+    params = {"floorPlanId": 1, "plan_revision": 2}
+    route = expect(client.post(ROBOT+"/plan", json={**params, "roomOrder":[103,102]}), 201)
+    # Connectors through the living room are transit, not target cells.
+    assert route["coveragePath"][0] == route["returnPath"][-1] == route["dockCell"]
+    assert route["reachableTargetCellCount"] == len({tuple(c) for c in route["coveragePath"] if c[1] >= 15})
+    for path in (route["coveragePath"], route["returnPath"]):
+        assert all(route["grid"]["occupancy"][r][c] == 0 for r, c in path)
+    assert route["grid"]["occupancy"][5][5] == 1
+    error(client.post(ROBOT+"/plan", json={**params, "area":zone}), 422, "NO_REACHABLE_TARGET")
+    task = expect(client.post(ROBOT+"/plan", json={**params, "area":{"x":40,"y":40,"width":40,"height":40}}), 201)
+    expect(client.post(ROBOT+"/tasks", json={"taskId":task["taskId"], "plan_revision":2}), 202)
+    assert expect(client.get(ROBOT+"/history"))[0]["id"] == task["taskId"]
+
+
+def test_weekly_schedule_and_energy(client):
+    from datetime import timezone
+    now = datetime.now(timezone(timedelta(hours=8)))
+    if now.second >= 56:
+        sleep(61-now.second)
+        now = datetime.now(timezone(timedelta(hours=8)))
+    path = "/api/floorplans/1/jobs"
+    job = {"weekdays": [now.weekday()], "clock": now.strftime("%H:%M"), "scene_id": 2}
+    error(client.post(path, json={**job, "clock":"25:03"}), 422, "VALIDATION_ERROR")
+    expect(client.put(f"/api/devices/{LAMP}/watts", json={"watts":100}))
+    configured = expect(client.post(path, json=job))[0]
+    wait_for(lambda: expect(client.get(path))[0]["last_day"])
+    sleep(1.3)
+    assert len([r for r in expect(client.get("/api/scene-runs")) if r["sceneId"] == 2]) == 1
+    assert expect(client.delete(path+"/"+str(configured["id"]))) == []
+    expect(command(client, LAMP, "power", True, "energy-on"), 202)
+    assert result(client, "energy-on")["status"] == "success"
+    sleep(.15)
+    energy = expect(client.get("/api/floorplans/1/energy"))
+    lamp = next(d for d in energy["devices"] if d["id"] == LAMP)
+    assert lamp["watts"] == 100 and len(lamp["daily"]) == 7 and lamp["daily"][-1] > 0
+    login(client, "guest")
+    error(client.get(path), 403, "FORBIDDEN")
+    error(client.get("/api/floorplans/1/energy"), 403, "FORBIDDEN")
+
+
+def test_restore_previous_and_door_swing(client):
+    floor = expect(client.get("/api/floorplans/1"))
+    floor["openings"][0].update(direction="right", is_open=True)
+    saved = expect(client.put("/api/floorplans/1", json=floor))
+    assert saved["openings"][0]["direction"] == "right"
+    right = expect(new_plan(client, 2), 201)
+    saved["openings"][0]["direction"] = "left"
+    expect(client.put("/api/floorplans/1", json=saved))
+    left = expect(new_plan(client, 3), 201)
+    assert left["grid"] != right["grid"]
+    previous = expect(client.get("/api/floorplans/1/previous"))
+    assert previous["layout"]["openings"][0]["direction"] == "right"
+    restored = expect(client.post("/api/restore", json=previous), 201)
+    assert restored["openings"][0]["direction"] == "right"
+
+
+def test_device_blocker_and_detached_reassignment(client):
+    path = "/api/devices/spare-light"
+    placement = {"roomId":101, "name":"备用灯"}
+    expect(client.post("/api/devices", json={**placement, "type_code":"lamp", "deviceId":"spare-light"}), 201)
+    assert expect(client.put(path, json={**placement, "roomId":102}))["roomId"] == 102
+    rule = expect(client.post("/api/scenes", json={"name":"夜间备用", "enabled":False, "actions_config":[
+        {"deviceId":"spare-light","capability":"power","value":True}]}), 201)
+    response = expect(client.delete(path), 409)
+    assert "夜间备用" in response["error"]["message"]
+    assert client.delete("/api/scenes/"+str(rule["id"])).status_code == 204
+    assert client.delete(path).status_code == 204

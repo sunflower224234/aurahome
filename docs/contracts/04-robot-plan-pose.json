@@ -1,6 +1,6 @@
 {
   "contractName": "RobotPlan / Pose",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "signatories": ["cjy", "tyh", "lx", "zlx"],
   "unitsAndConventions": {
     "worldCoordinates": "位置 x、y 用厘米，左上原点，x 向右、y 向下；与 FloorPlanSnapshot 同源。",
@@ -17,7 +17,9 @@
     "paths": "coveragePath 为逐行往复覆盖路线，包含 A* 连接段；相邻路径点必须四邻接且连通。returnPath 为清扫终点至 dockCell 的 A* 路线。回充阈值提前命中时，从当前格重新计算回充路线。",
     "start": "POST /api/robots/{id}/tasks 接收 {taskId,plan_revision}，校验任务与当前地图版本一致后返回 202。启动与锁图在同一事务内完成，运行、回充和充电期间拒绝地图变更。",
     "pose": "robot_pose 的 payload 含 robotId、taskId、floorPlanId、plan_revision、stepIndex、x、y、theta、battery、state、coveredCell。stepIndex 从 0 递增；coveredCell 为该帧新增清扫目标格或 null。",
-    "states": "步进状态为 cleaning、returning、charging、completed 或 failed，默认 200 毫秒一步。每个任务以 completed 或 failed 结束并解锁。",
+    "states": "清扫 cleaning、暂停 paused、返航 returning、充电 charging 期间锁图。默认 200 毫秒一步。全部目标已扫并充满后 completed，主动停止或提前召回未扫完 cancelled，异常 failed，三种终态解锁。",
+    "control": "POST /api/robots/{id}/pause 和 /resume 在清扫和暂停之间切换，/stop 取消任务，/return 主动回充并取消自动续扫。均返回轨迹。",
+    "range": "按房间并集限制可行走区域。每步预留最短返航电量和 1% 余量，主动低电回充后自动续扫。满电无法往返的目标在启动时返回 422 INSUFFICIENT_RANGE。",
     "trajectory": "GET /api/robots/{id}/trajectory?taskId={taskId} 返回 200 与 {pose,cleanedCells,trace}；trace 为 [x,y] 世界坐标序列。按 taskId 和 plan_revision 区分不同任务与户型版本。"
   },
   "successExample": {

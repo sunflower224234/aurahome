@@ -14,7 +14,7 @@ Length = Annotated[float, Field(gt=0)]
 Angle = Annotated[float, Field(ge=0, lt=360)]
 Value = bool | int | float | str
 Metric = Literal["temperature", "humidity", "illuminance", "occupancy"]
-ACTIVE = ("cleaning", "returning", "charging")
+ACTIVE = ("cleaning", "returning", "charging", "paused")
 Fault = Literal["offline", "timeout", "timeout_once"]
 
 
@@ -27,7 +27,14 @@ class Point(Input):
     y_cm: float
 
 
+class WindowSpan(Input):
+    start: float
+    end: float
+
+
 class Wall(Input):
+    windows: Annotated[list[WindowSpan], Field(max_length=40)] | None = None
+    kind: Literal["solid", "railing"] = "solid"
     id: Key
     start: Point
     end: Point
@@ -35,6 +42,8 @@ class Wall(Input):
 
 
 class Opening(Input):
+    direction: Literal["auto", "left", "right"] = "auto"
+    kind: Literal["swing", "sliding"] = "swing"
     id: Key
     wallId: Key
     start_offset_cm: Annotated[float, Field(ge=0)]
@@ -77,7 +86,17 @@ class PlacedFurniture(Furniture):
     deviceId: DeviceId | None = None
 
 
+class Zone(Input):
+    x: Annotated[float, Field(ge=0)]
+    y: Annotated[float, Field(ge=0)]
+    width: Length
+    height: Length
+
+
 class FloorplanCreate(Input):
+    exclusions: Annotated[list[Zone], Field(max_length=24)] = Field(default_factory=list)
+    # Server-generated scene objects may round-trip on create/save but are always recomputed.
+    staging: list[dict[str, JsonValue]] = Field(default_factory=list, max_length=201, exclude=True)
     name: Name
     width_cm: PlanSize
     height_cm: PlanSize
@@ -98,6 +117,7 @@ class NewDeviceBinding(Input):
 
 class FloorplanSave(FloorplanCreate):
     smartSetup: bool = False
+    setupPolicy: Literal["preserve", "rebuild", "sensors"] = "preserve"
     newDevices: Annotated[list[NewDeviceBinding], Field(max_length=200)] = Field(default_factory=list)
     detachDeviceIds: Annotated[list[DeviceId], Field(max_length=200)] = Field(default_factory=list)
     id: Positive
@@ -271,6 +291,8 @@ class EnvContext(Input):
 
 
 class RobotPlan(Input):
+    roomOrder: Annotated[list[Positive], Field(max_length=200)] = Field(default_factory=list)
+    area: Zone | None = None
     floorPlanId: Positive
     plan_revision: Positive
     targetRoomId: Positive | None = None

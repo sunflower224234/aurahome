@@ -262,3 +262,36 @@ class DemoContext(Base):
     season: Mapped[str] = mapped_column(String(16))
     outdoor_temp: Mapped[float]
     sensors: Mapped[dict] = mapped_column(JSON)
+
+
+class HouseMode(Base):
+    __tablename__ = "house_mode"
+    floor_plan_id: Mapped[int] = mapped_column(ForeignKey("floor_plan.id", ondelete="CASCADE"), primary_key=True)
+    scene_id: Mapped[int] = mapped_column(ForeignKey("scene_rule.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(120))
+    started_at: Mapped[str] = mapped_column(UtcTimestamp())
+
+class PreviousLayout(Base):
+    __tablename__ = "previous_layout"
+    floor_plan_id: Mapped[int] = mapped_column(ForeignKey("floor_plan.id", ondelete="CASCADE"), primary_key=True)
+    archive: Mapped[dict] = mapped_column(JSON)
+
+
+class Schedule(Base):
+    __tablename__ = "home_schedule"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    floor_plan_id: Mapped[int] = mapped_column(ForeignKey("floor_plan.id", ondelete="CASCADE"))
+    scene_id: Mapped[int | None] = mapped_column(ForeignKey("scene_rule.id", ondelete="CASCADE"))
+    robot_id: Mapped[str | None] = mapped_column(ForeignKey("device_instance.device_id", ondelete="CASCADE"))
+    weekdays: Mapped[list] = mapped_column(JSON)
+    clock: Mapped[str] = mapped_column(String(5))
+    enabled: Mapped[bool]
+    last_day: Mapped[str | None] = mapped_column(String(10))
+    result: Mapped[str | None] = mapped_column(String(256))
+
+
+class PowerRating(Base):
+    __tablename__ = "power_rating"
+    device_id: Mapped[str] = mapped_column(ForeignKey("device_instance.device_id", ondelete="CASCADE"), primary_key=True)
+    watts: Mapped[float]

@@ -1,3 +1,4 @@
+import { HomeManager } from './features/devices/HomeManager'
 import { useEffect, useRef, useState } from 'react'
 import {
   Bot,
@@ -16,6 +17,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react'
+import { api } from './api/client'
 import { P3RBackdrop } from './components/P3RBackdrop'
 import { P3RTransitionStage } from './components/P3RTransitionStage'
 import { AuthSplash, LoginScreen } from './features/auth/LoginScreen'
@@ -37,6 +39,7 @@ const ACCOUNT_ACTIONS = [
   { id: 'add', text: '新增设备类型', Icon: Plus },
   { id: 'export', text: '导出家具配置', Icon: Download },
   { id: 'import', text: '导入家具配置', Icon: Upload },
+  { id: 'manage', text: '户型与家具库', Icon: Layers },
   { id: 'blank', text: '新建空白户型', Icon: Layers },
 ] as const
 
@@ -118,11 +121,21 @@ function Workspace({ user }: { user: UserProfile }) {
 
   const [newHome, setNewHome] = useState(false)
   const openNewHome = () => setNewHome(true)
+  const [manage,setManage] = useState(false)
   const [addTypeOpen, setAddTypeOpen] = useState(false)
   const [accountOpen, setAccountOpen] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const accountMenuRef = useRef<HTMLDivElement>(null)
   const accountButtonRef = useRef<HTMLButtonElement>(null)
+  const [database, setDatabase] = useState('')
+  useEffect(() => {
+    if (wsStatus !== 'connected') return
+    let current = true
+    api.getDatabase().then(({ database: db }) => {
+      if (current) setDatabase(db.engine === 'mysql' ? 'MySQL' : db.fallback ? 'SQLite（备用）' : 'SQLite')
+    }).catch(() => { if (current) setDatabase('') })
+    return () => { current = false }
+  }, [wsStatus])
   const toast = toasts.at(-1)
   const tabMeta = TAB_WATERMARK[rightTab]
 
@@ -234,6 +247,7 @@ function Workspace({ user }: { user: UserProfile }) {
                 <header>
                   <strong>{user.displayName}</strong>
                   <span>@{user.username}</span>
+                  {database && wsStatus === 'connected' && <span>数据库 · {database}</span>}
                 </header>
                 {role === 'admin' && ACCOUNT_ACTIONS.map(({ id, text, Icon }) => (
                   <button
@@ -244,6 +258,7 @@ function Workspace({ user }: { user: UserProfile }) {
                       setAccountOpen(false)
                       accountButtonRef.current?.focus()
                       if (id === 'add') setAddTypeOpen(true)
+                      else if (id === 'manage') setManage(true)
                       else if (id === 'export') void exportFloorplanJson()
                       else if (id === 'import') fileInputRef.current?.click()
                       else openNewHome()
@@ -343,6 +358,7 @@ function Workspace({ user }: { user: UserProfile }) {
 
       {logsOpen && role !== 'guest' && <SystemLogsDrawer />}
       {newHome && <NewHome close={() => setNewHome(false)} />}
+      {manage && <HomeManager close={() => setManage(false)} />}
       {addTypeOpen && <AddDeviceTypeModal onClose={() => setAddTypeOpen(false)} />}
       {question && <ActionDialog question={question} />}
 

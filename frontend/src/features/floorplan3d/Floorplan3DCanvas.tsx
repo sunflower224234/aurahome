@@ -1074,8 +1074,9 @@ export default function Floorplan3DCanvas(props: Props) {
   const [unavailable, setUnavailable] = useState(false)
   const hasGeometry = plan !== null && (role !== 'guest' || plan.rooms.length > 0)
   const geometryKey = useMemo(() => plan && JSON.stringify([
-    plan.id, plan.width_cm, plan.height_cm, plan.edit_grid_cm, plan.robot_grid_cm, plan.rooms, plan.walls, plan.dock,
-    plan.openings.map(({ id, wallId, start_offset_cm, end_offset_cm }) => [id, wallId, start_offset_cm, end_offset_cm]),
+    plan.id, plan.width_cm, plan.height_cm, plan.edit_grid_cm, plan.robot_grid_cm, plan.staging, plan.rooms, plan.walls, plan.dock,
+    plan.openings.map(({ id, kind, wallId, start_offset_cm, end_offset_cm }) => [id, kind, wallId, start_offset_cm, end_offset_cm]),
+    plan.furniture.filter(f => f.type_code === 'ac').map(f => [f.id, f.x_cm, f.y_cm, f.roomId]),
     plan.furniture.map(({ id, type_code, w_cm, h_cm, deviceId, name }) => [id, type_code, w_cm, h_cm, deviceId, name]),
     types?.filter((type) => plan.furniture.some((item) => type.type_code === item.type_code))
       .map(({ type_code, category, display_name, model_url }) => [type_code, category, display_name, model_url]),

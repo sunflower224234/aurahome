@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import type { DeviceProjection, DeviceType, FloorPlanSnapshot, PlacedFurniture, RobotPose, Room } from '../../types/smarthome'
-import { boundsOverlap, dockClearance, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds } from '../floorplan/furnitureGeometry'
+import { designWindows, sceneDecor, dockClearance, furnitureBounds } from '../floorplan/furnitureGeometry'
 import { box, canvasTexture, cmToWorld, containsPoint, floorGeometry, kelvinToHex, polygonBounds, solid } from './sceneHelpers'
 import type { ProceduralPbr } from './proceduralPbr'
 import { buildCustomFurnitureMesh, customModelUrl } from './modelResolver3d'
@@ -622,46 +622,22 @@ function buildStaging(group: THREE.Group, plan: FloorPlanSnapshot, m: Materials)
   const living = plan.rooms.find(({ name }) => name.includes('客厅'))
   if (living) livingRoomRug(group, plan, living)
   let cinema: ReturnType<typeof cinemaScreen> | undefined
-  const plantBox = living && findRoomLabelBounds(living, 47, 47, occupied)
+  const { plant: plantBox, decorativeConsoles } = sceneDecor(plan, occupied)
   if (plantBox) {
     const g = new THREE.Group()
     g.position.copy(cmToWorld(plan, (plantBox.left + plantBox.right) / 2, (plantBox.top + plantBox.bottom) / 2))
     group.add(g)
     plant(g, m)
     contactPad(g, m, 0.39, 0.37)
-    occupied.push(plantBox)
   }
-  for (const room of plan.rooms) {
-    const tv = room.name.includes('客厅')
-    const bedroom = room.name.includes('卧')
-    if (!tv && !bedroom && !room.name.includes('书')) continue
-    const { left, right, top, bottom } = polygonBounds(room.polygon)
-    const w = tv ? 150 : bedroom ? 96 : 86
-    const d = tv ? 30 : 28
-    const alongWall = tv ? left + 185 : bottom - (bedroom ? 66 : 60)
-    const candidates = [alongWall, tv ? (left + right) / 2 : (top + bottom) / 2]
-    for (const position of candidates) {
-      const placement = { x_cm: tv ? position : left + 30, y_cm: tv ? bottom - 30 : position,
-        w_cm: w + 12, h_cm: d + 12, rot_deg: tv ? 0 : 90 }
-      const bounds = furnitureBounds(placement)
-      const { left: x0, right: x1, top: z0, bottom: z1 } = bounds
-      const corners = [[x0, z0], [x0, z1], [x1, z0], [x1, z1]]
-      if (!corners.every(([x, z]) => containsPoint(room.polygon, x, z))
-        || plan.walls.some(({ start, end, thickness_cm }) => {
-          const margin = Math.max(thickness_cm, 14) / 2
-          return segmentIntersectsBounds(start, end, { left: x0 - margin, right: x1 + margin, top: z0 - margin, bottom: z1 + margin })
-        })
-        || occupied.some((other) => boundsOverlap(other, bounds))) continue
-      const g = new THREE.Group()
-      g.position.copy(cmToWorld(plan, placement.x_cm, placement.y_cm))
-      g.rotation.y = tv ? 0 : -Math.PI / 2
-      group.add(g)
-      const screen = consoleCabinet(g, w / 100, d / 100, tv, m)
-      if (screen) cinema = screen
-      contactPad(g, m, w / 100 + 0.14, d / 100 + 0.16)
-      occupied.push(bounds)
-      break
-    }
+  for (const { x, y, w, h, rotation, kind } of decorativeConsoles) {
+    const g = new THREE.Group()
+    g.position.copy(cmToWorld(plan, x, y))
+    g.rotation.y = -THREE.MathUtils.degToRad(rotation)
+    group.add(g)
+    const screen = consoleCabinet(g, w / 100, h / 100, kind === 'tv', m)
+    if (screen) cinema = screen
+    contactPad(g, m, w / 100 + 0.14, h / 100 + 0.16)
   }
   return cinema
 }
@@ -674,6 +650,7 @@ function mountToWall(plan: FloorPlanSnapshot, item: PlacedFurniture, room: Room,
   const halfWidth = item.w_cm / 2
   const center = new THREE.Vector2(item.x_cm, item.y_cm)
   for (const wall of plan.walls) {
+    if (wall.kind === 'railing') continue
     const start = new THREE.Vector2(wall.start.x_cm, wall.start.y_cm)
     const axis = new THREE.Vector2(wall.end.x_cm, wall.end.y_cm).sub(start)
     const length = axis.length()
@@ -681,7 +658,10 @@ function mountToWall(plan: FloorPlanSnapshot, item: PlacedFurniture, room: Room,
     const normal = new THREE.Vector2(-axis.y, axis.x)
     const along = center.clone().sub(start).dot(axis)
     const openings = plan.openings.filter((opening) => opening.wallId === wall.id)
-    const candidates = [along, ...openings.flatMap((opening) => [
+    const windows = item.type_code === 'ac' ? designWindows(wall, plan, length,
+      openings.map(o => ({ start: o.start_offset_cm, end: o.end_offset_cm }))) : []
+    const blocked = [...openings, ...windows.map(w => ({ start_offset_cm: w.start - 8, end_offset_cm: w.end + 8 }))]
+    const candidates = [along, ...blocked.flatMap((opening) => [
       opening.start_offset_cm - halfWidth, opening.end_offset_cm + halfWidth,
     ])]
     for (let index = 0; index < room.polygon.length; index++) {
@@ -697,7 +677,7 @@ function mountToWall(plan: FloorPlanSnapshot, item: PlacedFurniture, room: Room,
       if (min > max) continue
       for (const candidate of candidates) {
         const offset = THREE.MathUtils.clamp(candidate, min, max)
-        if (openings.some(({ start_offset_cm, end_offset_cm }) =>
+        if (blocked.some(({ start_offset_cm, end_offset_cm }) =>
           offset + halfWidth > start_offset_cm && offset - halfWidth < end_offset_cm)) continue
         const anchor = start.clone().addScaledVector(axis, offset)
         const distance = anchor.distanceToSquared(center)
@@ -1016,6 +996,7 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr,
         const animateModel = fixture.tick
         const contact = contactPad(root, m, w + 0.16, d + 0.16)
         const goal = new THREE.Vector3()
+        let previous: RobotPose | undefined
         firstRobot ??= fixture
         if (item.deviceId !== null) robotFixtures.set(item.deviceId, fixture)
         fixture.tick = (elapsed, dt) => {
@@ -1029,9 +1010,20 @@ export function buildFurniture(plan: FloorPlanSnapshot, textures: ProceduralPbr,
             led.emissiveIntensity = status === 'cleaning' ? 0.62 + 0.19 * Math.sin(elapsed * 4) : 0.43
           }
           if (live) {
+            // Finish each grid edge before turning. Never tween across a missing pose or a task reset.
+            if (live !== previous) {
+              const adjacent = previous && live.taskId === previous.taskId &&
+                Math.abs(previous.x - live.x) + Math.abs(previous.y - live.y) <= plan.robot_grid_cm &&
+                (previous.x === live.x || previous.y === live.y)
+              if (adjacent && previous && (previous.x !== live.x || previous.y !== live.y)) root.position.copy(goal)
+              else if (!adjacent) root.position.copy(cmToWorld(plan, live.x, live.y))
+              previous = live
+            }
             goal.set((live.x - plan.width_cm / 2) / 100, 0, (live.y - plan.height_cm / 2) / 100)
             goal.y = plan.dock && Math.hypot(goal.x - target.x, goal.z - target.z) < 0.20 ? 0.052 : 0
           } else {
+            if (previous) root.position.copy(target)
+            previous = undefined
             goal.copy(target)
           }
           const angle = live ? -THREE.MathUtils.degToRad(live.theta) : fixture.yaw

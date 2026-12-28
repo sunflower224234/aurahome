@@ -265,4 +265,40 @@ CREATE TABLE IF NOT EXISTS state_log (
 	KEY ix_state_log_device_sample (device_id, sampled_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
+CREATE TABLE IF NOT EXISTS house_mode (
+    floor_plan_id INTEGER NOT NULL PRIMARY KEY,
+    scene_id INTEGER NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    started_at DATETIME(3) NOT NULL,
+    FOREIGN KEY(floor_plan_id) REFERENCES floor_plan (id) ON DELETE CASCADE,
+    FOREIGN KEY(scene_id) REFERENCES scene_rule (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS home_schedule (
+    id INTEGER NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    floor_plan_id INTEGER NOT NULL,
+    scene_id INTEGER,
+    robot_id VARCHAR(96) COLLATE utf8mb4_0900_bin,
+    weekdays JSON NOT NULL,
+    clock VARCHAR(5) NOT NULL,
+    enabled BOOL NOT NULL,
+    last_day VARCHAR(10),
+    result VARCHAR(256),
+    FOREIGN KEY(floor_plan_id) REFERENCES floor_plan (id) ON DELETE CASCADE,
+    FOREIGN KEY(scene_id) REFERENCES scene_rule (id) ON DELETE CASCADE,
+    FOREIGN KEY(robot_id) REFERENCES device_instance (device_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS power_rating (
+    device_id VARCHAR(96) COLLATE utf8mb4_0900_bin NOT NULL PRIMARY KEY,
+    watts DOUBLE NOT NULL,
+    FOREIGN KEY(device_id) REFERENCES device_instance (device_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
+CREATE TABLE IF NOT EXISTS previous_layout (
+    floor_plan_id INTEGER NOT NULL PRIMARY KEY,
+    archive JSON NOT NULL,
+    FOREIGN KEY(floor_plan_id) REFERENCES floor_plan (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 INSERT IGNORE INTO stream_head (id, seq, replay_floor) VALUES (1, 0, 0);

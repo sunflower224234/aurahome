@@ -1,3 +1,4 @@
+import { request } from '../../api/client'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Clock, ShieldAlert, Sliders, Unlock } from 'lucide-react'
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -152,9 +153,14 @@ export function DeviceInspector() {
         <div className="glass-medallion grid size-11 place-items-center">
           <Sliders className="h-4 w-4 text-(--accent-primary)" />
         </div>
-        {mode === 'edit'
-          ? plan?.smartSetup ? '全屋联动待保存' : '拖入家具，或选择「智能布置」'
-          : '选择设备或家具查看详情'}
+        {mode === 'edit' ? <>
+          <strong className="text-(--accent-primary)">{plan?.smartSetup ? '全屋感知与联动待保存' : '开始布置新家'}</strong>
+          <div className="space-y-2 text-left text-xs leading-relaxed">
+            <p>1 · 在 2D 蓝图中画墙，再点墙段开门洞。</p>
+            <p>2 · 在下方选择目标房间，拖入家具或使用智能布置。</p>
+            <p>3 · 选中物品调整位置，保存后即可控制设备。</p>
+          </div>
+        </> : <span>选择设备或家具查看详情</span>}
       </div>
     )
   }
@@ -295,6 +301,31 @@ export function DeviceInspector() {
         }}>放回原房间</button>
       )}
 
+      {device && mode !== 'edit' && role === 'admin' && device.type_code !== 'robot' && (
+        <div className="flex flex-wrap gap-2">
+          {!device.furnitureId && <select className="glass-field" value={device.roomId ?? ''} aria-label="调整所属房间" onChange={async e => {
+            const store = useSmartHomeStore.getState()
+            try {
+              await request('/api/devices/' + encodeURIComponent(device.deviceId), {method:'PUT',
+                body:JSON.stringify({name:device.name,roomId:Number(e.target.value),fault:device.fault ?? null})})
+              await store.bootstrap()
+            } catch(e) { store.pushToast('error', String(e)) }
+          }}>{plan?.rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select>}
+          <button type="button" className="glass-btn-secondary" onClick={async () => {
+            const store = useSmartHomeStore.getState()
+            if (store.dirty) return store.pushToast('info','请先保存户型')
+            const refs = [...store.scenes, ...store.envRules].filter(r => r.actions_config.some(a => a.deviceId === device.deviceId))
+            if (refs.length) return window.alert('请先编辑或删除以下规则中的设备动作，停用仍保留引用。\n' + refs.map(r => r.name).join('、'))
+            if (!window.confirm('永久删除「'+device.name+'」和设备历史？已放置的家具将保留。')) return
+            try {
+              await request('/api/devices/'+encodeURIComponent(device.deviceId),{method:'DELETE'})
+              await store.bootstrap()
+              store.pushToast('success','设备已删除')
+            } catch(e) { store.pushToast('error',String(e)) }
+          }}>彻底删除设备</button>
+        </div>
+      )}
+
       {device && isOverride && (
         <div className="override-banner">
           <div className="flex items-center gap-1.5 font-semibold">
@@ -363,6 +394,15 @@ export function DeviceInspector() {
         </div>
       )}
 
+      {device && <details className="glass-well p-3 text-xs">
+        <summary className="cursor-pointer">最近状态记录 · {stateLogs.length}</summary>
+        {!stateLogs.length && <p>操作设备后会显示记录</p>}
+        {[...stateLogs].reverse().map((l,i) => <div key={i} className="mt-2 flex flex-wrap justify-between gap-1">
+          <span>{new Date(l.sampledAt).toLocaleString('zh-CN')}</span>
+          <span>{CAP_LABELS[l.capability] ?? l.capability} · {formatCapabilityValue(l.capability,l.value)}</span>
+          <span>{{user:'手动',scene:'场景',automation:'自动联动',safety:'安全保护',sample:'采样'}[l.source ?? 'sample']}</span>
+        </div>)}
+      </details>}
       {device && chartData.length > 0 && (
         <section className="glass-card mt-auto space-y-2 p-3" aria-label="趋势">
           {metrics.length > 1 ? (

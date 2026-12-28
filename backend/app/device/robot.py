@@ -20,7 +20,10 @@ def step_pose(
     }
 
 
+STEP_COST = 0.2
+
+
 def move_battery(battery: float, moved: bool, state: str) -> float:
     if state == "charging":
         return min(100, battery + 20)
-    return max(0, round(battery - (0.2 if moved else 0), 2))
+    return max(0, round(battery - (STEP_COST if moved else 0), 2))

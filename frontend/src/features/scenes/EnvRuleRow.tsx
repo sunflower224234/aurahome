@@ -1,7 +1,8 @@
 import { useId, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
-import type { RuleCondition, RuleItem } from '../../types/smarthome'
+import { NewRule } from './RuleComposer'
+import type { RuleCondition, RuleItem, Room } from '../../types/smarthome'
 import { METRIC_LABELS, OP_LABELS } from '../../utils/labels'
 
 const thresholds = {
@@ -16,13 +17,14 @@ function conditionLabel({ metric, op, value }: RuleCondition) {
 }
 
 interface EnvRuleRowProps {
+  room: Room
   rule: RuleItem
   editable: boolean
   expanded: boolean
   onExpand: () => void
 }
 
-export function EnvRuleRow({ rule, editable, expanded, onExpand }: EnvRuleRowProps) {
+export function EnvRuleRow({ room, rule, editable, expanded, onExpand }: EnvRuleRowProps) {
   const detailsId = useId()
   const saveRule = useSmartHomeStore((s) => s.saveRule)
   const [busy, setBusy] = useState(false)
@@ -64,6 +66,7 @@ export function EnvRuleRow({ rule, editable, expanded, onExpand }: EnvRuleRowPro
         <div className="flex flex-wrap justify-between gap-1">
           <span>{[...otherConditions.map(conditionLabel), `${rule.actions_config.length} 个动作`].join(' · ')}</span>
           <span>优先级 {rule.priority}</span>
+          {editable && <NewRule rule={rule} room={room} />}
         </div>
         {editable && condition && range && (
           <form className="flex items-center gap-2" onSubmit={async (event) => {

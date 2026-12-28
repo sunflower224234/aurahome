@@ -1,6 +1,9 @@
 import { EnvRuleRow } from './EnvRuleRow'
+import { Household } from './Household'
+import { CleaningTools } from './CleaningTools'
 import { NewRule } from './RuleComposer'
-import { useState } from 'react'
+import { request } from '../../api/client'
+import { useEffect, useState } from 'react'
 import {
   Battery,
   Bot,
@@ -8,6 +11,7 @@ import {
   Droplets,
   History,
   Map as MapIcon,
+  Pause,
   Play,
   RotateCcw,
   Square,
@@ -48,6 +52,31 @@ function logReason(reason: string, envRules: RuleItem[]): string {
     .replace(/\b(\w+)(?= 让位)/g, (capability) => CAP_LABELS[capability] ?? capability)
 }
 
+function ModeBar() {
+  const id = useSmartHomeStore((s) => s.floorplan?.id)
+  const [mode, setMode] = useState('')
+  const { pushToast } = useSmartHomeStore.getState()
+  useEffect(() => {
+    if (!id) return
+    let live = true
+    const refresh = () => request<{mode: string}>(`/api/floorplans/${id}/mode`)
+      .then(r => { if (live) setMode(r.mode) }).catch(() => { if (live) setMode('') })
+    void refresh()
+    const timer = window.setInterval(refresh, 1500)
+    return () => { live = false; clearInterval(timer) }
+  }, [id])
+  if (!id || !mode) return null
+  return <div className="glass-well flex items-center justify-between gap-2 p-3 text-xs">
+    当前 · {mode}
+    {mode !== '日常模式' && <button className="glass-btn-secondary" onClick={async () => {
+      try {
+        const data = await request<{mode: string}>(`/api/floorplans/${id}/mode`, { method: 'DELETE' })
+        setMode(data.mode)
+      } catch (e) { pushToast('error', String(e)) }
+    }}>恢复日常</button>}
+  </div>
+}
+
 export function ScenesPanel() {
   const role = useSmartHomeStore((s) => s.role)
   const devices = useSmartHomeStore((s) => s.devices)
@@ -65,6 +94,8 @@ export function ScenesPanel() {
 
   return (
     <div className="automation-panel">
+      <ModeBar />
+      <Household />
       <section className="space-y-2">
         <h3 className="p3-section-title">室外环境</h3>
         {role === 'admin' ? <>
@@ -113,6 +144,7 @@ export function ScenesPanel() {
                     {sc.enabled ? `${sc.actions_config.length} 个动作` : '已停用'}
                   </span>
                 </div>
+                {role === 'admin' && <NewRule rule={sc} />}
                 {role === 'admin' && <button type="button" className="control-switch" role="switch"
                   aria-label={sc.name} aria-checked={sc.enabled} disabled={saving !== undefined}
                   title={sc.enabled ? '停用' : '启用'}
@@ -290,7 +322,7 @@ export function EnvPanel() {
           {rules.length > 0 ? (
             <ul className="glass-well automation-list">
               {rules.map((rule) => (
-                <EnvRuleRow key={rule.id} rule={rule} editable={role === 'admin' && rule.source !== 'safety'}
+                <EnvRuleRow room={active} key={rule.id} rule={rule} editable={role === 'admin' && rule.source !== 'safety'}
                   expanded={expandedId === rule.id}
                   onExpand={() => setExpandedId(expandedId === rule.id ? undefined : rule.id)} />
               ))}
@@ -343,7 +375,7 @@ export function RobotPanel() {
   const robotTracks = useSmartHomeStore((s) => s.robotTracks)
   const robotStarting = useSmartHomeStore((s) => s.robotStarting)
   const [planning, setPlanning] = useState(false)
-  const { planRobotClean, startRobotClean, stopRobotClean, returnRobotToDock } = useSmartHomeStore.getState()
+  const { planRobotClean, startRobotClean, setRobotPaused, stopRobotClean, returnRobotToDock } = useSmartHomeStore.getState()
 
   if (role === 'guest') return <div className="p-4 text-[13px] font-semibold text-(--text-secondary)">访客受限</div>
 
@@ -352,16 +384,16 @@ export function RobotPanel() {
   const track = robotTracks[robotDevice.deviceId]
   const pose = track?.pose.floorPlanId === floorplan.id && track.pose.plan_revision === floorplan.plan_revision ? track.pose : undefined
   const battery = pose ? pose.battery : robotDevice.current_state.battery
-  const isRunning = Boolean(pose && ['cleaning', 'returning', 'charging'].includes(pose.state))
+  const isRunning = Boolean(pose && ['cleaning', 'returning', 'charging', 'paused'].includes(pose.state))
   const preview = robotPlan && robotPlan.taskId !== pose?.taskId && !isRunning
   const reachable = robotPlan && (preview || robotPlan.taskId === pose?.taskId) ? robotPlan.reachableTargetCellCount : 0
   const cleanedCount = pose && !preview ? track.cleanedCells.length : 0
-  const coveragePct = reachable > 0 ? Math.min(100, Math.round((cleanedCount / reachable) * 100)) : 0
+  const coveragePct = reachable > 0 ? Math.min(100, Math.floor((cleanedCount / reachable) * 100)) : 0
   const cell = (cm: number) => Math.floor(cm / floorplan.robot_grid_cm)
   const dock = floorplan.dock
-  const stoppedAway = pose?.state === 'completed' && dock &&
+  const stoppedAway = (pose?.state === 'completed' || pose?.state === 'cancelled') && dock &&
     (cell(pose.x) !== cell(dock.x_cm) || cell(pose.y) !== cell(dock.y_cm))
-  const canRecall = pose?.state === 'cleaning' || stoppedAway
+  const canRecall = pose?.state === 'cleaning' || pose?.state === 'paused' || stoppedAway
 
   const target = robotPlan?.targetRoomId ?? null
   const locked = isRunning || robotStarting || planning
@@ -402,6 +434,7 @@ export function RobotPanel() {
         )}
       </section>
 
+      <CleaningTools key={floorplan.id+'-'+floorplan.plan_revision} plan={floorplan} robot={robotDevice.deviceId} locked={isRunning || robotStarting}/>
       <section className="space-y-2">
         <header className="flex items-center justify-between">
           <h3 className="p3-section-title">清扫范围</h3>
@@ -419,6 +452,17 @@ export function RobotPanel() {
         </div>
       </section>
 
+        {(pose?.state === 'cleaning' || pose?.state === 'paused') && (
+          <button
+            type="button"
+            onClick={() => void setRobotPaused(pose.state === 'cleaning')}
+            className="glass-btn-secondary w-full"
+          >
+            {pose.state === 'paused'
+              ? <><Play className="h-3.5 w-3.5" /> 继续清扫</>
+              : <><Pause className="h-3.5 w-3.5" /> 暂停清扫</>}
+          </button>
+        )}
       <div className="grid grid-cols-2 gap-2">
         {isRunning ? (
           <button type="button" onClick={() => void stopRobotClean()} className="glass-btn-secondary" data-tone="danger">

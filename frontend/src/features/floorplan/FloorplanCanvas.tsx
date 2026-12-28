@@ -7,8 +7,9 @@ import { useSmartHomeStore } from '../../stores/useSmartHomeStore'
 import type { DeviceProjection, FloorPlanSnapshot, Opening, PlacedFurniture, TimeOfDay, Wall } from '../../types/smarthome'
 import { ENUM_LABELS } from '../../utils/labels'
 import { useNow } from '../../utils/useNow'
-import { newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds, fitPlanScale } from './furnitureGeometry'
+import { sceneDecor, newLayoutId, FURNITURE_MIME, partitionAt, boundsOverlap, dockClearance, findFurnitureRoom, snapCoordinate, findRoomLabelBounds, furnitureBounds, segmentIntersectsBounds, fitPlanScale } from './furnitureGeometry'
 import type { Bounds, WallDirection } from './furnitureGeometry'
+import { ExtensionEditor, ShapeEditor, WallGuide, WallMenu, type WallTool } from './WallTools'
 import { BlueprintAnnotations, Door, Floors, Walls } from './Architecture'
 import { AirflowLayer, CleaningOverlay, LampGlows } from './CanvasEffects'
 import { ConsoleArt, FurnitureArt, PlantArt, VacuumArt } from './FurnitureArt'
@@ -167,7 +168,7 @@ function PartitionGuide({ plan, view, direction, onDone }: {
           return
         }
         const { start, end, rooms, furniture, start_offset_cm, end_offset_cm } = split
-        const id = newLayoutId()
+        const id = 'partition-' + newLayoutId()
         addPartition({
           ...plan, rooms, furniture,
           walls: [...plan.walls, { id, start, end, thickness_cm: 10 }],
@@ -239,7 +240,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   const show2DLayer = stagePhase === '2d' || stagePhase === 'to-2d' || (stagePhase === 'to-3d' && handoffState === 'in')
   const show2DVisible = stagePhase === '2d' || handoffState !== 'none'
   const [size, setSize] = useState({ width: 760, height: 540 })
-  const [partition, setPartition] = useState<WallDirection | null>(null)
+  const [partition, setPartition] = useState<WallTool | null>(null)
   const [zoom, setZoom] = useState(1)
   const [hoveredOpening, setHoveredOpening] = useState<string | null>(null)
   const [hoveredFurnitureId, setHoveredFurnitureId] = useState<number | null>(null)
@@ -334,7 +335,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
       if (event.defaultPrevented || event.altKey || planSaving || document.querySelector('dialog[open]')) return
       if (event.target instanceof HTMLElement && (event.target.closest('input, textarea, select') || event.target.isContentEditable)) return
       const key = event.key.toLowerCase()
-      if (key === 'escape') setPartition(null)
+      if (key === 'escape' || ((event.ctrlKey || event.metaKey) && ['z', 'y', 's'].includes(key))) setPartition(null)
       if ((event.ctrlKey || event.metaKey) && ['z', 'y', 's'].includes(key)) {
         event.preventDefault()
         if (key === 's') void saveDraftFloorplan()
@@ -405,7 +406,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   const currentRobotPlan = robotPlan?.floorPlanId === plan.id && robotPlan.plan_revision === plan.plan_revision ? robotPlan : null
   const robotState = activeRobotTrack?.pose.state
   const robotRunning = robotState === 'cleaning' || robotState === 'returning'
-  const isRobotLocked = robotStarting || robotRunning || robotState === 'charging'
+  const isRobotLocked = robotStarting || robotRunning || robotState === 'charging' || robotState === 'paused'
   const cleanedCells = activeRobotTrack?.cleanedCells ?? []
   const trace = activeRobotTrack?.trace ?? []
   const hasOverlay = role !== 'guest' && (cleanedCells.length > 0 || trace.length > 1 || currentRobotPlan !== null)
@@ -472,15 +473,19 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
         )}
       </div>
       {editing && (
-        <div className={CAPSULE + ' edit-tools'} role="group" aria-label="布置工具"
-          data-plan-view={stagePhase === '2d'} data-dirty={dirty}>
-          {stagePhase === '2d' && (['vertical', 'horizontal'] as const).map((dir) => (
-            <button key={dir} type="button" className={TOOL} disabled={editLocked}
-              aria-pressed={partition === dir} title="移动鼠标预览，点选门的位置，Esc 取消"
-              onClick={() => setPartition(partition === dir ? null : dir)}>
-              {partition === dir ? '取消画墙' : dir === 'vertical' ? '竖隔墙' : '横隔墙'}
+        <div className={CAPSULE + ' edit-tools'} role="group" aria-label="布置工具" data-plan-view={stagePhase === '2d'} data-dirty={dirty}>
+          {stagePhase === '2d' && <>
+            <button type="button" className={TOOL} disabled={editLocked}
+              aria-pressed={!!partition && partition !== 'door'} title="调整户型、向外扩建、添加阳台与画墙"
+              onClick={() => setPartition(partition && partition !== 'door' ? null : 'menu')}>
+              {partition === 'reshape' || partition === 'bend' ? '完成调整' : partition && partition !== 'door' ? '取消画墙' : '画墙'}
             </button>
-          ))}
+            <button type="button" className={TOOL} disabled={editLocked}
+              aria-pressed={partition === 'door'} title="选择墙段开门，或点击已有门洞调整宽度和位置"
+              onClick={() => setPartition(partition === 'door' ? null : 'door')}>
+              {partition === 'door' ? '取消开门' : '开门洞'}
+            </button>
+          </>}
           <button type="button" className={TOOL} disabled={!draftHistory.length || editLocked} onClick={undoDraft} title="Ctrl+Z"><Undo2 size={14} aria-hidden="true" /> 撤销</button>
           <button type="button" className={TOOL} disabled={!redoHistory.length || editLocked} onClick={redoDraft} title="Ctrl+Y">重做</button>
           <button type="button" className={TOOL} disabled={!selectedFurniture || editLocked} onClick={() => rotateFurniture(selectedFurniture!.id)} title="R"><RotateCw size={14} aria-hidden="true" /> 旋转</button>
@@ -506,7 +511,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
     <FurnishTray rooms={plan.rooms} disabled={editLocked} onOpenAddType={onOpenAddType} />
   ) : (
     <div className="sandtable-controls">
-      <SceneDock hasOverlay={hasOverlay} showOverlay={showOverlay} robotRunning={robotRunning || robotState === 'charging'} />
+      <SceneDock hasOverlay={hasOverlay} showOverlay={showOverlay} robotRunning={robotRunning || robotState === 'charging' || robotState === 'paused'} />
       {stagePhase === '3d' && (
         <div className={CAPSULE + ' camera-presets'} role="group" aria-label="视角">
           {presets.map(({ id, label }) => (
@@ -581,9 +586,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
   if (plan.dock) occupied.push(dockClearance(plan.dock))
   for (const { x, y } of openings) occupied.push({ left: x - 27, right: x + 27, top: y - 14, bottom: y + 14 })
 
-  const livingRoom = plan.rooms.find((room) => room.name.includes('客厅'))
-  const plant = livingRoom && findRoomLabelBounds(livingRoom, 47, 47, occupied)
-  if (plant) occupied.push(plant)
+  const { plant, decorativeConsoles } = sceneDecor(plan, occupied)
   const poweredFixtures = footprints.flatMap(({ item }) => {
     if (item.type_code !== 'ac' && item.type_code !== 'lamp') return []
     const state = item.deviceId ? devices[item.deviceId]?.current_state : undefined
@@ -602,20 +605,6 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
     occupied.push(box)
     return [{ room, readings, box }]
   })
-
-  const decorativeConsoles = plan.width_cm < 900 || plan.height_cm < 600
-    ? []
-    : [
-        { id: 'dec-living-tv', x: 185, y: 650, w: 150, h: 30, rotation: 0 },
-        { id: 'dec-bed-wardrobe', x: 630, y: 294, w: 96, h: 28, rotation: 90 },
-        { id: 'dec-study-shelf', x: 630, y: 620, w: 86, h: 28, rotation: 90 },
-      ].filter((c) => {
-        const hw = c.rotation === 90 ? c.h / 2 : c.w / 2
-        const hh = c.rotation === 90 ? c.w / 2 : c.h / 2
-        const box = { left: c.x - hw - 6, right: c.x + hw + 6, top: c.y - hh - 6, bottom: c.y + hh + 6 }
-        if (box.right > width - 8 || box.bottom > height - 8) return false
-        return !footprints.some((f) => boundsOverlap(box, f.box))
-      })
 
   const placeLabel = (w: number, h: number, candidates: Array<[number, number]>) => {
     for (const [x, y] of candidates) {
@@ -849,7 +838,14 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
             </Layer>
           </Stage>
           {editing && !editLocked && partition && (
-            <PartitionGuide plan={plan} view={view} direction={partition} onDone={() => setPartition(null)} />
+            partition === 'menu' ? <WallMenu plan={plan} choose={setPartition} />
+              : partition === 'extend' || partition === 'balcony'
+                ? <ExtensionEditor plan={plan} view={view} mode={partition} close={() => setPartition(null)} />
+              : partition === 'reshape' || partition === 'bend' || partition === 'size'
+                ? <ShapeEditor key={plan.id + partition} plan={plan} view={view} mode={partition} close={() => setPartition(null)} />
+              : partition === 'vertical' || partition === 'horizontal'
+                ? <PartitionGuide plan={plan} view={view} direction={partition} onDone={() => setPartition(null)} />
+                : <WallGuide key={plan.id + partition + draftHistory.length} plan={plan} view={view} mode={partition} close={() => setPartition(null)} />
           )}
           </div>
           )}
@@ -878,7 +874,7 @@ export function FloorplanCanvas({ onOpenAddType, onNewHome }: { onOpenAddType: (
                 onDeleteFurniture={(id) => void removeFurniture(id)}
                 onToggleRobot={() => {
                   setRightTab('robot')
-                  if (robotRunning || robotState === 'charging') void stopRobotClean()
+                  if (robotRunning || robotState === 'charging' || robotState === 'paused') void stopRobotClean()
                   else void startRobotClean(true)
                 }}
                 onFollowRobotChange={setFollowRobot}

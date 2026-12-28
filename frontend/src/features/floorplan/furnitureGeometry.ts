@@ -38,18 +38,39 @@ export interface Bounds {
 export type WallSpan = { start: number; end: number }
 
 export function designWindows(wall: Wall, plan: FloorPlanSnapshot, length: number, doors: WallSpan[]): WallSpan[] {
+  if (wall.windows) return wall.windows
   const { start, end } = wall
   const vertical = start.x_cm === end.x_cm
   const exterior = vertical
     ? start.x_cm === 0 || start.x_cm === plan.width_cm
     : start.y_cm === end.y_cm && (start.y_cm === 0 || start.y_cm === plan.height_cm)
-  if (!exterior || length < 145) return []
+  if (wall.kind === 'railing' || !exterior || length < 145) return []
   const farSide = vertical ? start.x_cm > 0 : start.y_cm > 0
   const centers = vertical && farSide ? [0.275, 0.744] : [farSide ? 0.63 : 0.27]
   const width = Math.min(vertical ? 145 : 214, length * (vertical ? 0.24 : 0.26))
-  return centers
-    .map((fraction) => ({ start: length * fraction - width / 2, end: length * fraction + width / 2 }))
-    .filter((window) => !doors.some((door) => window.start - 14 < door.end && window.end + 14 > door.start))
+  // Keep a clear span around the full AC case. Shift procedural windows to the nearest
+  // available wall space instead of allowing them to cut through an existing appliance.
+  const reserved = [...doors]
+  for (const item of plan.furniture) {
+    if (item.type_code !== 'ac') continue
+    const dx = item.x_cm - start.x_cm, dy = item.y_cm - start.y_cm
+    if (Math.abs(vertical ? dx : dy) > 80) continue
+    const along = (dx * (end.x_cm - start.x_cm) + dy * (end.y_cm - start.y_cm)) / length
+    reserved.push({ start: along - item.w_cm / 2, end: along + item.w_cm / 2 })
+  }
+  const windows: WallSpan[] = []
+  for (const fraction of centers) {
+    const ideal = length * fraction - width / 2
+    const candidates = [ideal, ...reserved.flatMap(r => [r.start - width - 14, r.end + 14])]
+    const x = candidates.filter(x => x >= 8 && x + width <= length - 8 &&
+      reserved.every(r => x + width + 14 <= r.start + 1e-6 || x - 14 >= r.end - 1e-6))
+      .sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal))[0]
+    if (x === undefined) continue
+    const window = { start: x, end: x + width }
+    windows.push(window)
+    reserved.push(window)
+  }
+  return windows
 }
 
 export function snapCoordinate(position: number, grid: number, halfSize: number, length: number): number {
@@ -91,9 +112,18 @@ export function segmentIntersectsBounds(a: Point, b: Point, { left, right, top, 
   return Math.max(y1, y2) > top && Math.min(y1, y2) < bottom
 }
 
+export function hitsWall(walls: Wall[], box: Bounds) {
+  return walls.some(({ start, end, thickness_cm }) => {
+    const pad = thickness_cm / 2
+    return segmentIntersectsBounds(start, end, {
+      left: box.left - pad, right: box.right + pad, top: box.top - pad, bottom: box.bottom + pad,
+    })
+  })
+}
+
 export function placementRoom(plan: FloorPlanSnapshot, item: PlacedFurniture) {
   const bounds = furnitureBounds(item)
-  if (plan.dock && boundsOverlap(bounds, dockClearance(plan.dock))) return
+  if (hitsWall(plan.walls, bounds) || (plan.dock && boundsOverlap(bounds, dockClearance(plan.dock)))) return
   if (plan.furniture.some((other) => other.id !== item.id && boundsOverlap(bounds, furnitureBounds(other)))) return
   return findFurnitureRoom(plan.rooms, bounds)
 }
@@ -135,7 +165,7 @@ export function findRoomLabelBounds(room: Room, width: number, height: number, o
 }
 
 export function findFurniturePosition(
-  room: Room, furniture: PlacedFurniture[], width: number, height: number, dock: Point | null, grid: number, drop?: Point,
+  room: Room, furniture: PlacedFurniture[], width: number, height: number, dock: Point | null, grid: number, drop?: Point, walls: Wall[] = [],
 ) {
   const margin = drop ? 0 : 20
   const { polygon } = room
@@ -161,7 +191,7 @@ export function findFurniturePosition(
       if (existing.some((other) => boundsOverlap(bounds, other))) continue
 
       const padded = { left: bounds.left - margin, right: bounds.right + margin, top: bounds.top - margin, bottom: bounds.bottom + margin }
-      if (!fitsPolygon(padded, edges)) continue
+      if (!fitsPolygon(padded, edges) || hitsWall(walls, bounds)) continue
       best = { x_cm: x, y_cm: y }
       if (distance === 0) return best
       closest = distance
@@ -192,7 +222,9 @@ export function partitionAt(plan: FloorPlanSnapshot, point: Point, direction: Wa
   const start = at(split, a)
   const end = at(split, b)
   const crosses = (bounds: Bounds) => segmentIntersectsBounds(start, end, bounds)
-  if (plan.furniture.some((item) => crosses(furnitureBounds(item)))) return
+  if (plan.furniture.some(item => hitsWall([{ id: 'preview', start, end, thickness_cm: 10 }], furnitureBounds(item)))) return
+  if (plan.walls.some(w => Math.min(w.start[axis], w.end[axis]) <= split && Math.max(w.start[axis], w.end[axis]) >= split
+      && Math.max(w.start[along], w.end[along]) > a && Math.min(w.start[along], w.end[along]) < b)) return
   if (plan.dock && crosses(dockClearance(plan.dock))) return
   for (const opening of plan.openings) {
     const wall = plan.walls.find((w) => w.id === opening.wallId)!
@@ -218,7 +250,7 @@ export function placeItem(plan: FloorPlanSnapshot, type: DeviceType, roomId: num
   const { default_w_cm: w_cm, default_h_cm: h_cm, type_code } = type
   const robot = type_code === 'robot'
   const position = robot ? plan.dock : findFurniturePosition(
-    room, plan.furniture, w_cm, h_cm, plan.dock, plan.edit_grid_cm, drop,
+    room, plan.furniture, w_cm, h_cm, plan.dock, plan.edit_grid_cm, drop, plan.walls,
   )
   if (!position) return
   const names = new Set(plan.furniture.map((item) => item.name))
@@ -238,7 +270,8 @@ export function placeItem(plan: FloorPlanSnapshot, type: DeviceType, roomId: num
 export function partitions(plan: FloorPlanSnapshot) {
   return plan.walls.flatMap((wall) => {
     const door = plan.openings.find((o) => o.wallId === wall.id && o.id === 'door-' + wall.id)
-    if (!door) return []
+    if (!door && !wall.id.startsWith('partition-')) return []
+    const half = door ? (door.end_offset_cm - door.start_offset_cm) / 2 : 0
     const vertical = wall.start.x_cm === wall.end.x_cm
     const axis = vertical ? 'x_cm' : 'y_cm'
     const along = vertical ? 'y_cm' : 'x_cm'
@@ -258,11 +291,13 @@ export function partitions(plan: FloorPlanSnapshot) {
       rooms: plan.rooms.filter((r) => r !== right).map((r) => r === left
         ? { ...left, is_public: left.is_public && right.is_public, polygon: rectangle } : r),
       walls: plan.walls.filter((w) => w !== wall),
-      openings: plan.openings.filter((o) => o !== door),
+      openings: plan.openings.filter((o) => o.wallId !== wall.id),
       furniture: plan.furniture.map((f) => f.roomId === right.id ? { ...f, roomId: left.id } : f),
     }
     const move = (value: number, offset: number) => {
-      if (value < lo + 120 || value > hi - 120 || offset < 70 || offset > b - a - 70) return
+      if (value < lo + 120 || value > hi - 120 || offset < half || offset > b - a - half) return
+      if (door && plan.openings.some(o => o.wallId === wall.id && o !== door &&
+          offset - half < o.end_offset_cm && offset + half > o.start_offset_cm)) return
       const result = partitionAt(merged, vertical ? { x_cm: value, y_cm: a + offset } : { y_cm: value, x_cm: a + offset },
         vertical ? 'vertical' : 'horizontal')
       if (!result) return
@@ -270,12 +305,28 @@ export function partitions(plan: FloorPlanSnapshot) {
       return {
         ...plan,
         walls: plan.walls.map((w) => w === wall ? { ...wall, start: result.start, end: result.end } : w),
-        openings: plan.openings.map((o) => o === door ? { ...o, start_offset_cm: result.start_offset_cm, end_offset_cm: result.end_offset_cm } : o),
+        openings: plan.openings.map((o) => o === door ? { ...o, start_offset_cm: offset - half, end_offset_cm: offset + half } : o),
         rooms: plan.rooms.map((r) => r === left ? { ...left, polygon: result.rooms.find((s) => s.id === left.id)!.polygon }
           : r === right ? { ...right, polygon: newRoom.polygon } : r),
         furniture: result.furniture.map((f) => f.roomId === newRoom.id ? { ...f, roomId: right.id } : f),
       }
     }
-    return [{ id: wall.id, left, right, split, offset: door.start_offset_cm + 50, merged, move }]
+    return [{ id: wall.id, left, right, split, hasDoor: Boolean(door), offset: door ? door.start_offset_cm + half : (b - a) / 2, merged, move }]
   })
+}
+
+// Saved scenes use the exact fixtures used by navigation. Suppress stale decorations during edits.
+export function sceneDecor(plan: FloorPlanSnapshot, occupied: Bounds[]) {
+  const consoles = []
+  let plant: Bounds | undefined
+  for (const item of plan.staging ?? []) {
+    const { x, y, w, h, rotation } = item
+    const bounds = furnitureBounds({ x_cm: x, y_cm: y, w_cm: w, h_cm: h, rot_deg: rotation })
+    if (!findFurnitureRoom(plan.rooms, bounds) || hitsWall(plan.walls, bounds)
+      || occupied.some(other => boundsOverlap(other, bounds))) continue
+    occupied.push(bounds)
+    if (item.kind === 'plant') plant = bounds
+    else consoles.push(item)
+  }
+  return { plant, decorativeConsoles: consoles }
 }

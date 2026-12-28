@@ -158,8 +158,9 @@ interface SmartHomeState {
     sensor?: { sensorId: string; value?: boolean | number; offline?: boolean }
   }) => Promise<void>
   saveRule: (rule: RuleDraft) => Promise<string | void>
-  planRobotClean: (targetRoomId?: number | null) => Promise<void>
+  planRobotClean: (targetRoomId?: number | null, selection?: import('../types/smarthome').Selection) => Promise<void>
   startRobotClean: (wholeHome?: boolean) => Promise<void>
+  setRobotPaused: (paused: boolean) => Promise<void>
   stopRobotClean: () => Promise<void>
   returnRobotToDock: () => Promise<void>
   exportFloorplanJson: () => Promise<void>
@@ -297,7 +298,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
   let pendingPanel: number | null = null
   let historyRequest = 0
   let stalePlan = false
-  const pending = new Map<string, 'sending' | 'accepted'>()
+  const pending = new Map<string, { status: 'sending' | 'accepted'; deviceId: string; capability: string; value: unknown }>()
   let bootstrapPromise: Promise<void> | null = null
   let pollTimer: number | null = null
 
@@ -370,7 +371,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       floorplan: saved, draftPlan: saved, draftHistory: [], redoHistory: [], dirty: false, robotPlan: null,
       filterRoomId: null,
     }))
-    if (plan.smartSetup || bindings.length || detach.length) {
+    if (plan.smartSetup || bindings.length || detach.length || plan.rooms.length !== floorplan!.rooms.length) {
       await get().bootstrap()
       if (version !== sessionVersion || get().loadFailed) return false
     }
@@ -500,7 +501,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       () => {
         if (id !== connectionId) return
         set({ wsStatus: 'connected' })
-        for (const [requestId, status] of pending) {
+        for (const [requestId, { status }] of pending) {
           if (status === 'accepted') void recoverCommand(requestId)
         }
       },
@@ -646,7 +647,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         return
       }
       if (mode === 'edit' && (get().robotStarting || Object.values(get().robotTracks).some(({ pose }) =>
-        pose.plan_revision === get().floorplan?.plan_revision && ['cleaning', 'returning', 'charging'].includes(pose.state),
+        pose.plan_revision === get().floorplan?.plan_revision && ['cleaning', 'returning', 'charging', 'paused'].includes(pose.state),
       ))) {
         get().pushToast('info', '清扫任务结束后可编辑户型')
         return
@@ -832,7 +833,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         const box = furnitureBounds(next)
         const position = findFurniturePosition(
           original, draftPlan.furniture.filter((item) => item.id !== id),
-          box.right - box.left, box.bottom - box.top, draftPlan.dock, draftPlan.edit_grid_cm, current,
+          box.right - box.left, box.bottom - box.top, draftPlan.dock, draftPlan.edit_grid_cm, current, draftPlan.walls,
         )
         if (position) {
           Object.assign(next, position)
@@ -1035,15 +1036,20 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       if (role === 'guest' && !types.some((type) =>
         type.type_code === devices[deviceId].type_code && type.category === 'lighting',
       )) return
+      // Ignore only consecutive identical commands while their receipt is outstanding.
+      const previous = Array.from(pending.values()).reverse().find(
+        (item) => item.deviceId === deviceId && item.capability === capability,
+      )
+      if (previous && previous.value === value) return
       if (capability === 'power' && typeof value === 'boolean') playToggleSound(value)
       const requestId = `ui-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
       try {
         const connection = connectionId
-        pending.set(requestId, 'sending')
+        pending.set(requestId, { status: 'sending', deviceId, capability, value })
         const result = await api.sendCommand(deviceId, capability, value, requestId)
         if (!pending.has(requestId)) return
         if (result.status !== 'accepted') return finishCommand(result)
-        pending.set(requestId, 'accepted')
+        pending.set(requestId, { status: 'accepted', deviceId, capability, value })
         if (connection !== connectionId && get().wsStatus === 'connected') void recoverCommand(requestId)
       } catch (err) {
         if (pending.delete(requestId)) get().pushToast('error', getErrorMsg(err))
@@ -1133,7 +1139,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
     },
 
-    planRobotClean: async (targetRoomId = null) => {
+    planRobotClean: async (targetRoomId = null, selection) => {
       if (get().role === 'guest') return
       const plan = get().floorplan
       const robot = Object.values(get().devices).find((d) => d.type_code === 'robot')
@@ -1143,7 +1149,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
       }
       const request = sessionVersion
       try {
-        const res = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId)
+        const res = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId, selection)
         if (request !== sessionVersion) return
         set({ robotPlan: res, rightTab: 'robot' })
         get().pushToast('success', `清扫路线已准备好`)
@@ -1165,7 +1171,7 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         return
       }
       const pose = robotTracks[robot.deviceId]?.pose
-      if (pose?.plan_revision === plan.plan_revision && ['cleaning', 'returning', 'charging'].includes(pose.state)) return
+      if (pose?.plan_revision === plan.plan_revision && ['cleaning', 'returning', 'charging', 'paused'].includes(pose.state)) return
 
       const request = sessionVersion
       set({ robotStarting: true })
@@ -1174,9 +1180,9 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         let currentPlan = get().robotPlan
         const usedTask = pose?.taskId !== undefined && pose.taskId === currentPlan?.taskId
         if (!currentPlan || usedTask || currentPlan.floorPlanId !== plan.id || currentPlan.plan_revision !== plan.plan_revision
-          || (wholeHome && currentPlan.targetRoomId !== null)) {
+          || (wholeHome && (currentPlan.targetRoomId !== null || currentPlan.selection))) {
           const targetRoomId = wholeHome ? null : currentPlan?.targetRoomId ?? null
-          currentPlan = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId)
+          currentPlan = await api.planRobot(robot.deviceId, plan.id, plan.plan_revision, targetRoomId, wholeHome ? undefined : currentPlan?.selection)
           if (request !== sessionVersion) return
           set({ robotPlan: currentPlan })
         }
@@ -1188,6 +1194,18 @@ export const useSmartHomeStore = create<SmartHomeState>((set, get) => {
         if (request === sessionVersion) get().pushToast('error', getErrorMsg(err))
       } finally {
         if (request === sessionVersion) set({ robotStarting: false })
+      }
+    },
+
+    setRobotPaused: async (paused) => {
+      const robot = Object.values(get().devices).find((d) => d.type_code === 'robot')
+      if (!robot || get().role === 'guest') return
+      const version = sessionVersion
+      try {
+        await api.setRobotPaused(robot.deviceId, paused)
+        if (version === sessionVersion) set({ followRobot: !paused })
+      } catch (err) {
+        if (version === sessionVersion) get().pushToast('error', getErrorMsg(err))
       }
     },
 

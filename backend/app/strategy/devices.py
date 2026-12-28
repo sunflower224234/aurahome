@@ -216,10 +216,13 @@ class DeviceService:
 
     @staticmethod
     def check_rule_references(repo: Repository, device_id: str) -> None:
-        for rule in repo.list("scene_rule"):
-            if any(action["deviceId"] == device_id for action in rule["actions_config"]):
-                raise DemoError(409, "DEVICE_IN_USE", "请先解除设备与场景或联动规则的关联。",
-                                {"ruleId": rule["id"], "name": rule["name"]})
+        blockers = [r for r in repo.list("scene_rule")
+                    if any(a["deviceId"] == device_id for a in r["actions_config"])]
+        if blockers:
+            names = "、".join(r["name"] for r in blockers)
+            raise DemoError(409, "DEVICE_IN_USE", f"请先编辑或删除引用它的规则（含已停用）：{names}",
+                            {"ruleId": blockers[0]["id"], "name": blockers[0]["name"],
+                             "ruleIds": [r["id"] for r in blockers]})
 
     def delete(self, actor: Actor, device_id: str) -> None:
         if actor.role != "admin":
@@ -227,10 +230,16 @@ class DeviceService:
         with self.store.transaction(write=True) as repo:
             device = require(repo, "device_instance", device_id)
             self.check_device_write(repo, device_id)
+            if device["type_code"] == "robot":
+                raise DemoError(409, "ROBOT_BOUND", "请保留户型中的机器人与充电桩。")
             self.check_rule_references(repo, device_id)
             for run in repo.list("scene_run", status="running"):
                 if any(action["deviceId"] == device_id and action["status"] == "accepted" for action in run["progress"]):
                     raise DemoError(409, "DEVICE_BUSY", "请等待场景动作结算。")
+            if device["furniture_id"]:
+                plan_id = device_room(repo, device)["floor_plan_id"]
+                plan = require(repo, "floor_plan", plan_id)
+                repo.update("floor_plan", plan_id, plan_revision=plan["plan_revision"] + 1)
             repo.delete("device_instance", device_id=device_id)
             repo.invalidate_stream()
             record_log(repo, category="device", action="device_delete", target=device_id,
@@ -253,6 +262,19 @@ class DeviceService:
             logs = repo.list("state_log", device_id=device_id, newest=True, **filters)
             selected = [log for log in logs if (start is None or log["sampled_at"] >= start)
                         and (end is None or log["sampled_at"] <= end)][:limit]
+            sources = {(c["finished_at"], c["capability"]): c["source"] for c in
+                       repo.list("command_log", device_id=device_id, status="success", newest=True, limit=limit * 2)}
             return [{"deviceId": device_id, "capability": row["capability"], "value": row["value"],
+                     "source": sources.get((row["sampled_at"], row["capability"]), "sample"),
                      "sampledAt": row["sampled_at"]} for row in reversed(selected)]
 
+
+    def delete_type(self, actor: Actor, code: str) -> None:
+        if actor.role != "admin":
+            denied()
+        with self.store.transaction(write=True) as repo:
+            require(repo, "device_type", code)
+            if (code in {"lamp", "ac", "robot", "curtain", "sofa", "bed", "table"}
+                    or repo.list("furniture_instance", type_code=code) or repo.list("device_instance", type_code=code)):
+                raise DemoError(409, "TYPE_IN_USE", "内置或已有物品使用的类型不能删除。")
+            repo.delete("device_type", type_code=code)

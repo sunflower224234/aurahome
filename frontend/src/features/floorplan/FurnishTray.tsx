@@ -79,7 +79,7 @@ export function FurnishTray({ rooms, disabled, onOpenAddType }: Props) {
                 }}
               >
                 <span className="device-medallion" data-category={type.category}>
-                  <Icon size={20} aria-hidden="true" />
+                  {type.icon_url || <Icon size={20} aria-hidden="true" />}
                 </span>
                 <strong title={type.display_name}>{type.display_name}</strong>
                 <span className="furnish-size">{type.default_w_cm}×{type.default_h_cm}</span>

@@ -6,7 +6,10 @@ services:
       - ./backend:/app/backend
       - ./sql:/app/sql
     environment:
-      - DATABASE_URL=sqlite:////app/backend/smarthome.db
+      - SQLITE_URL=sqlite:////app/backend/smarthome.db
+      - DB_MODE
+      - MYSQL_URL
+      - DATABASE_URL
     command: >
       sh -c "pip install -q -r requirements.txt &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000"

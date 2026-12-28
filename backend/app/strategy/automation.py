@@ -104,8 +104,8 @@ class AutomationService:
         with self.store.transaction(write=True) as repo:
             prior = self.get_rule(repo, trigger, rule_id) if rule_id is not None else None
             saved = self.store_rule(repo, actor, trigger, body, rule_id)
-            if prior and (prior["name"] != saved["name"] or prior["room_id"] != saved["roomId"]
-                          or prior["actions_config"] != saved["actions_config"]):
+            # Only an explicit rebuild can replace edited preset actions and conditions.
+            if prior and (prior["name"] != saved["name"] or prior["room_id"] != saved["roomId"]):
                 repo.delete("scene_preset", rule_id=rule_id)
             return saved
 
@@ -140,6 +140,8 @@ class AutomationService:
                 self.validate_comfort(repo, device, action)
         fields = {**data, "room_id": room_id, "source": source, "trigger_type": trigger,
                   "revision": prior["revision"] + 1 if prior else 1}
+        if prior and (not body.enabled or prior["name"] != body.name):
+            repo.delete("house_mode", scene_id=rule_id)
         rule = repo.update("scene_rule", rule_id, **fields) if prior else repo.add("scene_rule", **fields)
         self.log_rule(repo, actor, rule, "write", "更新" if prior else "新建")
         return rule_payload(rule)
@@ -162,7 +164,7 @@ class AutomationService:
                        action="rule_disabled", target=str(rule["id"]), level="warning",
                        detail=f"规则「{rule['name']}」的设备缺失或跨户型，已停用。请重新选择设备。")
 
-    def configure_home(self, repo: Repository, actor: Actor, plan: Row) -> None:
+    def configure_home(self, repo: Repository, actor: Actor, plan: Row, policy: str = "preserve") -> None:
         """Install simulator readings and validated presets in the same transaction as the layout."""
         rooms = [room["id"] for room in plan["rooms"]]
         if not rooms:
@@ -181,6 +183,8 @@ class AutomationService:
                 added.append(sensor_id)
         repo.update("demo_context", 1, sensors=sensors)
         self.telemetry.sample(repo, sensors, added)
+        if policy == "sensors":
+            return
         managed = {row["rule_id"] for row in repo.list("scene_preset")}
         existing = [r for r in repo.list("scene_rule") if r["room_id"] in rooms]
         devices = [(d["device_id"], d["type_code"], device_room(repo, d)["id"]) for d in repo.list("device_instance")]
@@ -194,7 +198,7 @@ class AutomationService:
             prior = next((r for r in existing if r["trigger_type"] == trigger and r["name"] == name
                           and (trigger == "manual" or r["room_id"] == room)), None)
             # An unmarked rule may be user-authored, including on older databases.
-            if prior and (prior["id"] not in managed or prior["source"] == "safety"):
+            if prior and (prior["id"] not in managed or policy == "preserve" or prior["source"] == "safety"):
                 return
             if not actions:
                 if prior and prior["enabled"]:
@@ -204,8 +208,9 @@ class AutomationService:
             model = EnvRule if conditions else SceneRule
             body = model(name=name, roomId=room, priority=prior["priority"] if prior else priority,
                          enabled=prior["enabled"] if prior else True,
-                         condition_config=prior["condition_config"] if prior else conditions, actions_config=actions)
-            if prior and prior["actions_config"] == body.model_dump()["actions_config"] and prior["room_id"] == room:
+                         condition_config=conditions if policy == "rebuild" or not prior else prior["condition_config"], actions_config=actions)
+            if (prior and prior["actions_config"] == body.model_dump()["actions_config"]
+                    and prior["condition_config"] == body.model_dump()["condition_config"] and prior["room_id"] == room):
                 return
             saved = self.store_rule(repo, actor, trigger, body, prior["id"] if prior else None)
             if not prior:
@@ -260,6 +265,44 @@ class AutomationService:
             rule = self.get_rule(repo, trigger, rule_id)
             repo.delete("scene_rule", id=rule_id)
             self.log_rule(repo, actor, rule, "delete", "删除")
+
+    @staticmethod
+    def activate_mode(repo: Repository, rule: Row, run: Row) -> None:
+        if rule["name"] not in {"回家模式", "离家模式", "睡眠模式"} or not rule["room_id"]:
+            return
+        plan_id = require(repo, "room", rule["room_id"])["floor_plan_id"]
+        mode = repo.get("house_mode", plan_id)
+        if mode and mode["started_at"] > run["started_at"]:
+            return
+        fields = dict(scene_id=rule["id"], name=rule["name"], started_at=run["started_at"])
+        if mode:
+            repo.update("house_mode", plan_id, **fields)
+        else:
+            repo.add("house_mode", floor_plan_id=plan_id, **fields)
+
+    def mode(self, actor: Actor, plan_id: int, *, clear: bool = False) -> Row:
+        if actor.role == "guest":
+            denied()
+        with self.store.transaction(write=clear) as repo:
+            require(repo, "floor_plan", plan_id)
+            if clear:
+                repo.delete("house_mode", floor_plan_id=plan_id)
+                record_log(repo, category="scene", action="mode_exit", target=str(plan_id),
+                           detail="恢复日常模式。", actor=actor.identity, role=actor.role)
+            mode = repo.get("house_mode", plan_id)
+            return {"mode": mode["name"] if mode else "日常模式"}
+
+    @staticmethod
+    def mode_block(repo: Repository, device: Row, capability: str) -> str | None:
+        plan_id = device_room(repo, device)["floor_plan_id"]
+        mode = repo.get("house_mode", plan_id)
+        if not mode or mode["name"] == "回家模式":
+            return None
+        rule = require(repo, "scene_rule", mode["scene_id"])
+        if any(a["deviceId"] == device["device_id"] and capability in work_items(a)
+               for a in rule["actions_config"]):
+            return f"已保持{mode['name']}，退出后恢复自动联动。"
+        return None
 
     def run_scene(self, actor: Actor, scene_id: int) -> Row:
         if actor.role == "guest":
@@ -388,6 +431,8 @@ class AutomationService:
                     status = "partial" if "success" in statuses else "failed"
                 else:
                     status = "partial"
+                if status == "success" and rule and rule["enabled"] and rule["revision"] == run["revision"]:
+                    self.activate_mode(repo, rule, run)
                 if status != run["status"] or progress != run["progress"]:
                     repo.update("scene_run", run["run_id"], progress=progress, status=status)
 
@@ -489,6 +534,8 @@ class AutomationService:
         claims[key] = rule["id"]
         if not safety and (self.manual_hold(device, now) or self.pending_manual(repo, device_id)):
             return {**result, "status": "skipped", "reason": "设备处于手动接管期或正在处理手动指令。"}
+        if not safety and (blocked := self.mode_block(repo, device, capability)):
+            return {**result, "status": "skipped", "reason": blocked}
         if not safety and key in scenes:
             return {**result, "status": "skipped", "reason": "让位给正在执行的一键场景。"}
         if key in pending and SOURCES[pending[key]["source"]] >= SOURCES[rule["source"]]:

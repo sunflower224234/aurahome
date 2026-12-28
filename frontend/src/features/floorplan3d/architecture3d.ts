@@ -48,7 +48,7 @@ function outwardNormal(wall: Wall, plan: FloorPlanSnapshot, guest: boolean) {
     if (a.y_cm === 0) return new THREE.Vector2(0, -1)
     if (a.y_cm === plan.height_cm) return new THREE.Vector2(0, 1)
   }
-  if (!guest) return null
+  if (!guest && !wall.id.startsWith('outer-')) return null
 
   // A shared partition can become an exposed edge in the public-room snapshot.
   const normal = new THREE.Vector2(a.y_cm - b.y_cm, b.x_cm - a.x_cm).normalize()
@@ -65,7 +65,7 @@ function verticalSpan(mesh: THREE.Mesh, bottom: number, top: number) {
   mesh.scale.y = Math.max(0.001, top - bottom)
 }
 
-type DoorMaterials = { oak: THREE.MeshPhysicalMaterial; panel: THREE.MeshPhysicalMaterial; brass: THREE.MeshPhysicalMaterial }
+type DoorMaterials = { glass: THREE.MeshPhysicalMaterial; oak: THREE.MeshPhysicalMaterial; panel: THREE.MeshPhysicalMaterial; brass: THREE.MeshPhysicalMaterial }
 
 function verticalGrain(mesh: THREE.Mesh) {
   const uv = mesh.geometry.attributes.uv
@@ -74,7 +74,7 @@ function verticalGrain(mesh: THREE.Mesh) {
 
 function buildDoor(
   parent: THREE.Group, opening: Opening, thickness: number, fullHeight: number, swing: number,
-  { oak, panel, brass }: DoorMaterials,
+  { oak, panel, brass, glass }: DoorMaterials,
 ) {
   const group = new THREE.Group()
   group.userData = { kind: 'opening', openingId: opening.id } satisfies OpeningHit
@@ -104,6 +104,23 @@ function buildDoor(
   box(frame, oak, width, 0.035, thickness + 0.016, width / 2, doorHeight + 0.0175, 0, 0.004)
 
   const hinge = new THREE.Group()
+  if (opening.kind === 'sliding') {
+    const travel = (width - 2 * jamb) / 2
+    const rail = Math.min(0.035, travel * 0.12)
+    const fixed = new THREE.Group()
+    frame.add(fixed, hinge)
+    fixed.position.set(width / 2, 0, 0.024)
+    hinge.position.set(jamb + (opening.is_open ? travel : 0), 0, -0.024)
+    for (const sash of [fixed, hinge]) {
+      box(sash, glass, travel - 2 * rail, doorHeight - 0.12, 0.012, travel / 2, doorHeight / 2, 0)
+      for (const x of [rail / 2, travel - rail / 2])
+        box(sash, oak, rail, doorHeight - 0.04, 0.038, x, doorHeight / 2, 0, 0.003)
+      for (const y of [0.04, doorHeight - 0.04])
+        box(sash, oak, travel, 0.045, 0.038, travel / 2, y, 0, 0.003)
+    }
+    box(hinge, brass, 0.018, 0.28, 0.025, rail / 2, doorHeight * 0.48, -0.03, 0.004)
+    return { hinge, frame, swing, threshold, travel, jamb }
+  }
   hinge.position.x = jamb * 1.15
   hinge.rotation.y = opening.is_open ? swing * DOOR_SWING : 0
   frame.add(hinge)
@@ -117,7 +134,7 @@ function buildDoor(
     box(hinge, brass, Math.min(0.077, leafWidth * 0.28), 0.016, 0.017,
       handleX - Math.min(0.027, leafWidth * 0.1), handleY, side * 0.062, 0.007)
   }
-  return { hinge, frame, swing, threshold }
+  return { hinge, frame, swing, threshold, travel: 0, jamb }
 }
 
 function wallContactMaterial() {
@@ -293,10 +310,29 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
     depthWrite: false, envMapIntensity: 1.15,
   })
 
-  const plinthMeshes = [
-    box(group, stone, width + 0.33, 0.176, depth + 0.33, center.x, -0.132, center.z, 0.045),
-    box(group, oak, width + 0.25, 0.044, depth + 0.25, center.x, -0.022, center.z, 0.016),
-  ]
+  // The canvas may include empty space beside a balcony. Only support actual room floors.
+  // Use one geometry per layer and keep the same rim, bevel and materials as the rectangular base.
+  const outlines = plan.rooms.map(({ polygon }) => new THREE.Shape(polygon.map(({ x_cm, y_cm }) =>
+    new THREE.Vector2((x_cm - plan.width_cm / 2) / 100 - center.x, center.z - (y_cm - plan.height_cm / 2) / 100),
+  )))
+  const area = outlines.reduce((sum, shape) => sum + Math.abs(THREE.ShapeUtils.area(shape.getPoints())), 0)
+  function layer(material: THREE.Material, rim: number, thickness: number, bottom: number, bevel: number) {
+    if (Math.abs(area - width * depth) < 1e-6) {
+      return box(group, material, width + rim * 2, thickness, depth + rim * 2,
+        center.x, bottom + thickness / 2, center.z, bevel)
+    }
+    const geometry = new THREE.ExtrudeGeometry(outlines, {
+      depth: thickness - 2 * bevel, bevelEnabled: true, bevelSegments: 3,
+      bevelThickness: bevel, bevelOffset: rim - bevel, bevelSize: bevel,
+    })
+    geometry.rotateX(-Math.PI / 2)
+    geometry.translate(0, bevel - thickness / 2, 0)
+    return solid(group, geometry, material, center.x, bottom + thickness / 2, center.z)
+  }
+  const plinthMeshes = outlines.length ? [
+    layer(stone, 0.165, 0.176, -0.22, 0.045),
+    layer(oak, 0.125, 0.044, -0.044, 0.016),
+  ] : []
   const shadow = new THREE.Mesh(new THREE.PlaneGeometry(width + 10, depth + 10),
     new THREE.ShadowMaterial({ color: '#3e3930', opacity: 0.14, depthWrite: false }))
   shadow.rotation.x = -Math.PI / 2
@@ -348,6 +384,20 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
     wallGroup.rotation.y = -Math.atan2(dz, dx)
     group.add(wallGroup)
 
+    if (wall.kind === 'railing') {
+      const span = length / 100
+      const sections = Math.ceil(span / 1.1)
+      box(wallGroup, stone, span, 0.09, 0.12, span / 2, 0.045, 0)
+      box(wallGroup, slate, span, 0.045, 0.065, span / 2, 1.06, 0, 0.006)
+      for (let i = 0; i <= sections; i++) {
+        box(wallGroup, slate, 0.036, 1.04, 0.045, span * i / sections, 0.52, 0)
+        if (i < sections) box(wallGroup, glass, span / sections - 0.036, 0.92, 0.018,
+          span * (i + 0.5) / sections, 0.56, 0)
+      }
+      wallHeights.set(wall.id, 1.08)
+      innerWallFolds.push({ group: wallGroup, startAngle: Math.PI / 2 })
+      continue
+    }
     const normal = outwardNormal(wall, plan, guest)
     const fullHeight = normal ? EXTERIOR_HEIGHT : PARTITION_HEIGHT
     const thickness = Math.max(wall.thickness_cm, 14) / 100
@@ -413,7 +463,7 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
       wallBlock(cursor, gap.start)
       cursor = gap.end
       if (gap.opening) {
-        const door = buildDoor(wallGroup, gap.opening, thickness, fullHeight, swing, { oak, panel, brass })
+        const door = buildDoor(wallGroup, gap.opening, thickness, fullHeight, gap.opening.direction === "right" ? -1 : gap.opening.direction === "left" ? 1 : swing, { oak, panel, brass, glass })
         doors.set(gap.opening.id, door)
         const lintel = box(wallGroup, plaster, (gap.end - gap.start) / 100, 1, thickness, (gap.start + gap.end) / 200, 0, 0)
         const cap = box(wallGroup, slate, (gap.end - gap.start) / 100, CAP_DEPTH, thickness + 0.002,
@@ -554,7 +604,14 @@ export function buildArchitecture(plan: FloorPlanSnapshot, guest: boolean, textu
     updateDoors(dt: number, openings: Opening[]) {
       let changed = false
       for (const opening of openings) {
-        const { hinge, swing } = doors.get(opening.id)!
+        const { hinge, swing, travel, jamb } = doors.get(opening.id)!
+        if (travel) {
+          const x = jamb + (opening.is_open ? travel : 0)
+          if (hinge.position.x === x) continue
+          hinge.position.x = Math.abs(hinge.position.x - x) < 0.001 ? x : THREE.MathUtils.damp(hinge.position.x, x, 12, dt)
+          changed = true
+          continue
+        }
         const angle = opening.is_open ? DOOR_SWING * swing : 0
         if (hinge.rotation.y === angle) continue
         hinge.rotation.y = Math.abs(hinge.rotation.y - angle) < 0.001

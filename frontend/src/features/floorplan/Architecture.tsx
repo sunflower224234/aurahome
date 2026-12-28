@@ -215,8 +215,13 @@ function WindowFrame({ start, end, width, timeOfDay }: WallSpan & { width: numbe
 }
 
 export function Walls({ plan, timeOfDay = 'afternoon' }: { plan: FloorPlanSnapshot; timeOfDay?: TimeOfDay }) {
+  const theme = BLUEPRINT_THEMES[timeOfDay]
   return plan.walls.map((wall) => {
     const { length, angle, width } = wallGeometry(wall)
+    if (wall.kind === 'railing') return <Group key={wall.id} x={wall.start.x_cm} y={wall.start.y_cm} rotation={angle}>
+      <Line points={[0, 0, length, 0]} stroke={theme.wallStroke} strokeWidth={4} />
+      <Line points={[0, 0, length, 0]} stroke={theme.accent} strokeWidth={2} dash={[10, 5]} />
+    </Group>
     const doors = plan.openings
       .filter((opening) => opening.wallId === wall.id)
       .map((opening) => ({ start: opening.start_offset_cm, end: opening.end_offset_cm }))
@@ -270,6 +275,10 @@ export function Door({
           strokeWidth={1.3}
           listening={false}
         />
+        {opening.kind === 'sliding' ? <>
+          <Line points={[span / 2, 3, span, 3]} stroke={leafInk} strokeWidth={3} />
+          <Line points={opening.is_open ? [span / 2, -3, span, -3] : [0, -3, span / 2, -3]} stroke={leafInk} strokeWidth={3} />
+        </> : <>
         <Shape
           stroke={theme.doorArc}
           strokeWidth={hovered ? 2 : 1.5}
@@ -277,7 +286,7 @@ export function Door({
           listening={false}
           sceneFunc={(context, shape) => {
             context.beginPath()
-            context.arc(0, 0, span, -Math.PI / 2, 0)
+            context.arc(0, 0, span, opening.direction === 'right' ? Math.PI/2 : -Math.PI/2, 0, opening.direction === 'right')
             context.strokeShape(shape)
           }}
         />
@@ -288,11 +297,12 @@ export function Door({
           sceneFunc={(context, shape) => {
             context.beginPath()
             context.moveTo(0, 0)
-            context.lineTo(opening.is_open ? 0 : span, opening.is_open ? -span : 0)
+            context.lineTo(opening.is_open ? 0 : span, opening.is_open ? (opening.direction === 'right' ? span : -span) : 0)
             context.strokeShape(shape)
           }}
         />
         <Rect x={-2.5} y={-2.5} width={5} height={5} cornerRadius={2.5} fill={leafInk} listening={false} />
+        </>}
         {hovered && (
           <Group x={span / 2} rotation={-angle} listening={false}>
             <Rect
