@@ -101,7 +101,7 @@ aurahome/
 │   │   ├── control/              # 设备指令控制、事件流广播与遥测
 │   │   ├── device/               # 设备仿真与扫地机器人运动仿真
 │   │   └── data/                 # 数据模型、仓储实现与演示数据初始化
-│   └── tests/test_demo_e2e.py    # 22 项端到端自动化验收测试
+│   └── tests/test_demo_e2e.py    # 后端端到端测试与回归用例
 ├── sql/schema.sql                # MySQL 8 兼容建表脚本（含用户、会话与审计日志表）
 ├── docs/                         # 工程文档（可行性/需求/概要设计、JSON 契约、Word、演示截图与评审 PPT）
 ├── docker-compose.yml            # Docker Compose 一键编排
@@ -115,7 +115,14 @@ aurahome/
 
 ### 环境要求
 - **Python 3.11+**（后端 FastAPI + SQLAlchemy）
-- **Node.js 20+**（前端 Vite 8 + React 19 + Three.js）
+- **Node.js 20.19+（20.x）或 22.12+**（前端 Vite 8 + React 19 + Three.js）
+
+首次使用本机启动脚本前，先在仓库根目录安装依赖。建议使用独立 Python 虚拟环境。
+
+```bash
+python -m pip install -r backend/requirements.txt
+npm ci --prefix frontend
+```
 
 ### 方式一：Windows 一键启动
 ```powershell
@@ -134,27 +141,48 @@ cd backend
 pip install -r requirements.txt
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
-# 2. 启动前端（默认 http://127.0.0.1:5173）
+# 2. 在另一个终端从仓库根目录启动前端（默认 http://127.0.0.1:5173）
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
+
+### 方式四：Docker Compose
+
+在仓库根目录执行 `docker compose up -d --wait`。首次启动需要下载依赖。前端通过 `AURAHOME_BACKEND=backend:8000` 代理 HTTP 和 WebSocket，本机运行默认连接 `127.0.0.1:8000`。停止服务使用 `docker compose down`。
 
 启动完成后，浏览器访问 `http://127.0.0.1:5173`，使用演示账号（或登录页下方快捷按钮）即可进入系统。
 
 ---
+
+## 数据与升级说明
+
+- 迁移设备前须解除跨户型的规则引用。启动时会停用旧数据中跨户型或设备缺失的规则，保留原配置并写入告警日志。可修正目标后重新启用。
+- 智能布置只更新有 `scene_preset` 标记的系统规则。升级时自动建表，原库中无标记的同名规则按自定义规则保留。手动改动预设动作后，后续智能布置也会保留该规则。
+- 后端可选环境变量 `DEMO_SAMPLE_RETENTION_DAYS` 指定传感器原始记录的保留天数。默认 0 关闭清理。设为正整数后会分批删除到期记录，始终保留每个传感器的最后一次读数。启用前请备份需要归档的数据。
 
 ## 构建与测试
 
 ```bash
 # 前端类型检查、生产构建与 Lint
 cd frontend
+npm test
 npm run build
 npm run lint
 
-# 后端端到端自动化测试（22 项用例）
-python -m pytest backend/tests/test_demo_e2e.py -v
+# 回到仓库根目录运行后端测试
+cd ..
+python -m pytest backend/tests -v
+docker compose config -q
 ```
+
+### MySQL 8 集成测试
+
+默认测试使用临时 SQLite 文件。若要验证 MySQL，请在独立测试实例上使用具备建库、删库权限的测试账号，并设置环境变量 `HOMEWRIGHT_TEST_MYSQL_URL`，格式为 `mysql+pymysql://user:password@127.0.0.1:3306/`。密码中的特殊字符需要做 URL 编码。请将数据库名留空。
+
+在仓库根目录运行 `python -m pytest backend/tests -q`。每个通用用例创建独立的 `homewright_test_<随机标识>` 库，执行 `sql/schema.sql`，结束后删除该库。SQLite 旧表升级用例始终使用临时 SQLite 文件。测试不使用应用的 `DATABASE_URL` 作为测试库地址。
+
+本机运行应用时，另行创建空库并将后端的 `DATABASE_URL` 设为带库名的连接地址，例如 `mysql+pymysql://user:password@127.0.0.1:3306/aurahome?charset=utf8mb4`。后端启动时会自动建表并初始化演示数据。
 
 ---
 

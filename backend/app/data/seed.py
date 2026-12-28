@@ -116,6 +116,7 @@ def seed_rules(repo: Repository) -> None:
                  source="scene" if trigger == "manual" else "automation",
                  room_id=101, priority=priority, revision=1, condition_config=conditions,
                  actions_config=actions, enabled=True)
+        repo.add("scene_preset", rule_id=rule_id)
 
     rule(1, "回家模式", "manual", 30, [], [
         {"deviceId": ac, "calculator": "comfort_temperature", "delay_ms": 0, "params": {}},

@@ -1,13 +1,17 @@
 import json
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic, sleep
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from starlette.websockets import WebSocketDisconnect
 
 from backend.app.main import create_app
@@ -78,7 +82,31 @@ def bearer(session):
 
 @pytest.fixture
 def database_url(tmp_path):
-    return f"sqlite:///{(tmp_path / 'demo.sqlite3').as_posix()}"
+    server = os.getenv("HOMEWRIGHT_TEST_MYSQL_URL")
+    if not server:
+        yield f"sqlite:///{(tmp_path / 'demo.sqlite3').as_posix()}"
+        return
+
+    url = make_url(server)
+    if url.drivername != "mysql+pymysql" or url.database:
+        pytest.fail("HOMEWRIGHT_TEST_MYSQL_URL 必须使用 mysql+pymysql 且不能指定已有数据库")
+    name = f"homewright_test_{uuid4().hex}"
+    admin = create_engine(url)
+    try:
+        with admin.connect() as conn:
+            conn.exec_driver_sql(f"CREATE DATABASE {name} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
+            try:
+                conn.exec_driver_sql(f"USE {name}")
+                schema = CONTRACTS.parents[1] / "sql" / "schema.sql"
+                for statement in schema.read_text(encoding="utf-8").split(";"):
+                    if statement.strip():
+                        conn.exec_driver_sql(statement)
+                conn.commit()
+                yield url.set(database=name).render_as_string(hide_password=False)
+            finally:
+                conn.exec_driver_sql(f"DROP DATABASE {name}")
+    finally:
+        admin.dispose()
 
 
 @pytest.fixture
@@ -405,7 +433,8 @@ def test_auth_required_lockout_and_current_user(client, monkeypatch):
         assert (revoked.value.code, revoked.value.reason) == (4401, "UNAUTHORIZED")
 
 
-def test_auth_persistence_and_sqlite_model_column_upgrade(database_url, tmp_path):
+def test_auth_persistence_and_sqlite_model_column_upgrade(tmp_path):
+    database_url = f"sqlite:///{(tmp_path / 'demo.sqlite3').as_posix()}"
     with TestClient(create_app(database_url)) as client:
         session = login(client)
         expect(client.post("/api/demo/reset", json={"preset": "full"}))
@@ -929,3 +958,190 @@ def test_import_preview_duplicate_replace_binding_and_collision(client):
     error(client.post(url, json=items), 422, "INVALID_GEOMETRY")
     assert len(expect(client.get("/api/devices"))) == 8
     assert expect(client.get("/api/floorplans/1"))["plan_revision"] == 2
+
+
+def another_home(client):
+    polygon = [{"x_cm": x, "y_cm": y} for x, y in [(0, 0), (800, 0), (800, 560), (0, 560)]]
+    return expect(client.post("/api/floorplans", json={
+        "name": "第二套住宅", "width_cm": 800, "height_cm": 560,
+        "rooms": [{"id": -1, "name": "客厅", "polygon": polygon}],
+    }), 201)
+
+
+def test_referenced_device_cannot_move_across_homes(client):
+    room = another_home(client)["rooms"][0]["id"]
+    url = f"/api/devices/{LAMP}"
+    old = expect(client.get(url))
+    reply = expect(client.put(url, json={"name": "新家灯", "roomId": room}), 409)
+    assert reply["error"]["code"] == "DEVICE_IN_USE"
+    assert reply["error"]["details"]["ruleId"]
+    assert expect(client.get(url)) == old
+    expect(client.post("/api/devices", json={
+        "name": "独立灯", "type_code": "lamp", "roomId": 101, "deviceId": "independent",
+    }), 201)
+    moved = expect(client.put("/api/devices/independent", json={"name": "新家灯", "roomId": room}))
+    assert moved["roomId"] == room
+
+
+def test_legacy_cross_plan_rules_are_disabled_on_restart(database_url):
+    with TestClient(create_app(database_url)) as client:
+        login(client)
+        room = another_home(client)["rooms"][0]["id"]
+        # Simulate a move already committed by an older version.
+        with client.app.state.demo.store.transaction(write=True) as repo:
+            repo.update("device_instance", LAMP, room_id=room, furniture_id=None)
+    with TestClient(create_app(database_url)) as client:
+        login(client)
+        error(client.post("/api/scenes/2/runs"), 409, "SCENE_DISABLED")
+        assert not expect(client.get("/api/env/rules/4"))["enabled"]
+        assert expect(client.get("/api/scenes/1"))["enabled"]
+
+
+def test_preview_append_and_save_reject_identical_collision(client):
+    plan = expect(client.get("/api/floorplans/1"))
+    batch = expect(client.get("/api/furniture/export?floorPlanId=1"))
+    item = {**batch["furniture"][0], "name": "完全重叠的灯"}
+    for mode in ("preview", "append", "replace"):
+        error(client.post("/api/furniture/import", json={**batch, "mode": mode, "furniture": [item]}),
+              422, "INVALID_GEOMETRY")
+    body = {**plan, "furniture": [*plan["furniture"], {**item, "id": -1}]}
+    error(client.put("/api/floorplans/1", json=body), 422, "INVALID_GEOMETRY")
+    assert expect(client.get("/api/floorplans/1")) == plan
+
+
+def test_preview_distinguishes_append_and_replace_geometry(client):
+    batch = expect(client.get("/api/furniture/export?floorPlanId=1"))
+    original = batch["furniture"][0]
+    batch["furniture"] = [{**original, "x_cm": 350}, {**original, "name": "新灯"}]
+    url = "/api/furniture/import"
+    preview = expect(client.post(url, json={**batch, "mode": "preview"}), 201)
+    assert "重叠" in preview["appendError"] and "replaceError" not in preview
+    error(client.post(url, json={**batch, "mode": "append"}), 422, "INVALID_GEOMETRY")
+    saved = expect(client.post(url, json={**batch, "mode": "replace"}), 201)
+    assert saved["added"] == saved["replaced"] == 1
+
+
+def test_setup_keeps_custom_scene_even_when_named_like_a_preset(client):
+    plan = another_home(client)
+    room = plan["rooms"][0]["id"]
+    expect(client.post("/api/devices", json={
+        "name": "台灯", "deviceId": "reading-light", "type_code": "lamp", "roomId": room,
+    }), 201)
+    scene = expect(client.post("/api/scenes", json={
+        "name": "回家模式", "roomId": room,
+        "actions_config": [{"deviceId": "reading-light", "capability": "brightness", "value": 42}],
+    }), 201)
+    path = f"/api/floorplans/{plan['id']}"
+    for _ in range(2):
+        plan = expect(client.put(path, json={**plan, "smartSetup": True}))
+    assert expect(client.get(f"/api/scenes/{scene['id']}")) == scene
+    assert len([s for s in expect(client.get("/api/scenes")) if s["roomId"] == room]) == 3
+
+
+def test_plan_changes_replay_only_to_visible_clients(client):
+    admin = login(client)
+    start = expect(client.get("/api/state/snapshot"))["seq"]
+    private = another_home(client)
+    public = expect(client.get("/api/floorplans/1"))
+    saved = expect(client.put("/api/floorplans/1", json={**public, "name": "更新后的住宅"}))
+    guest = login(client, "guest")
+    for session, expected in [(admin, [private, saved]), (guest, [saved])]:
+        with client.websocket_connect(f"/ws/state?afterSeq={start}",
+                                      subprotocols=["aurahome", "bearer." + session["token"]]) as socket:
+            events = []
+            for _ in range(12):
+                frame = socket.receive_json()
+                if frame["type"] == "plan_changed":
+                    events.append(frame["payload"])
+                    if len(events) == len(expected):
+                        break
+            assert events == [{"floorPlanId": p["id"], "plan_revision": p["plan_revision"]} for p in expected]
+
+
+def test_layout_list_batches_empty_and_furnished_rooms(client):
+    from sqlalchemy import event
+    from threading import get_ident
+
+    demo = client.app.state.demo
+    for _ in range(4):
+        another_home(client)
+    statements = []
+    thread = get_ident()
+
+    def count(conn, cursor, sql, params, context, many):
+        if get_ident() == thread and sql.lstrip().upper().startswith("SELECT"):
+            statements.append(sql)
+
+    event.listen(demo.store.engine, "before_cursor_execute", count)
+    try:
+        plans = demo.floorplans.list("admin")
+        assert len(statements) == 2
+        assert len(plans) == 5 and len(plans[0]["furniture"]) == 12
+        assert all(len(p["rooms"]) == 1 and not p["furniture"] for p in plans[1:])
+    finally:
+        event.remove(demo.store.engine, "before_cursor_execute", count)
+
+
+def test_sample_pruning_preserves_latest_and_respects_limit(client):
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for day in (1, 2, 3):
+            repo.add("env_sample", sensor_id="retired", room_id=101, metric="temperature",
+                     value=day, unit="°C", quality="valid", sampled_at=f"2020-01-0{day}T00:00:00Z")
+        cutoff = "2020-01-04T00:00:00Z"
+        assert repo.prune_samples(cutoff, 1) == 1
+        assert repo.prune_samples(cutoff, 500) == 1
+        assert repo.prune_samples(cutoff, 500) == 0
+        assert [s["value"] for s in repo.list("env_sample", sensor_id="retired")] == [3]
+
+
+def test_snapshot_and_trajectory_choose_same_latest_started_task(client):
+    tasks = [expect(new_plan(client), 201) for _ in range(3)]
+    started = "2026-01-01T00:00:00Z"
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for task in tasks[:2]:
+            repo.update("robot_task", task["taskId"], status="completed", started_at=started,
+                        track={"pose": {"taskId": task["taskId"]}, "trace": [], "cleanedCells": []})
+    latest = expect(client.get(f"{ROBOT}/trajectory"))
+    assert latest["pose"]["taskId"] == max(task["taskId"] for task in tasks[:2])
+    assert expect(client.get("/api/state/snapshot"))["robotTracks"] == [latest]
+    login(client, "guest")
+    assert expect(client.get("/api/state/snapshot"))["robotTracks"] == []
+
+
+def test_env_log_filter_precedes_limit_and_accepts_multiple_rules(client):
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for rule_id in [4, 5, 6, 6, 6]:
+            repo.add("env_log", rule_id=rule_id, room_id=101, revision=1,
+                     logged_at="2026-01-01T00:00:00Z", decision={"status": "skipped"})
+    path = "/api/env/logs?limit=2"
+    assert [row["ruleId"] for row in expect(client.get(path + "&ruleId=4&ruleId=5"))] == [5, 4]
+    assert all(row["ruleId"] == 4 for row in expect(client.get(path + "&ruleId=4")))
+    assert client.get(path + "&ruleId=0").status_code == 422
+    login(client, "guest")
+    error(client.get(path + "&ruleId=4&ruleId=5"), 403, "FORBIDDEN")
+
+
+def test_scene_history_filters_before_limit_and_keeps_legacy_listing(client):
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for i, scene in enumerate([1, 2, 1, 3, 3]):
+            repo.add("scene_run", run_id=f"history-{i}", scene_id=scene, revision=1,
+                     status="success", started_at=f"2026-01-01T00:00:0{i}Z", inputs={}, progress=[])
+    url = "/api/scene-runs"
+    assert len(expect(client.get(url))) == 5
+    page = expect(client.get(url + "?sceneId=1&sceneId=2&limit=2"))
+    assert [row["runId"] for row in page] == ["history-2", "history-1"]
+    assert expect(client.get(url + "/history-0"))["sceneId"] == 1
+    assert client.get(url + "?limit=0").status_code == 422
+    login(client, "guest")
+    error(client.get(url + "?sceneId=1&limit=1"), 403, "FORBIDDEN")
+
+
+def test_env_logs_use_recorded_room_before_limit_and_keep_global_entries(client):
+    with client.app.state.demo.store.transaction(write=True) as repo:
+        for room_id in [101, None, 102, 102]:
+            repo.add("env_log", rule_id=77, room_id=room_id, revision=1,
+                     logged_at="2026-01-01T00:00:00Z", decision={"status": "skipped"})
+    path = "/api/env/logs?limit=2&ruleId=77"
+    assert [row["roomId"] for row in expect(client.get(path))] == [102, 102]
+    assert [row["roomId"] for row in expect(client.get(path + "&roomId=101"))] == [None, 101]
+    assert client.get(path + "&roomId=0").status_code == 422

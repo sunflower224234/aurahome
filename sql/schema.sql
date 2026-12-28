@@ -174,6 +174,11 @@ CREATE TABLE IF NOT EXISTS scene_rule (
 	KEY ix_scene_rule_trigger_type (trigger_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
+CREATE TABLE IF NOT EXISTS scene_preset (
+    rule_id INTEGER NOT NULL PRIMARY KEY,
+    FOREIGN KEY(rule_id) REFERENCES scene_rule (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+
 CREATE TABLE IF NOT EXISTS device_instance (
 	device_id VARCHAR(96) COLLATE utf8mb4_0900_bin NOT NULL,
 	type_code VARCHAR(64) COLLATE utf8mb4_0900_bin NOT NULL,

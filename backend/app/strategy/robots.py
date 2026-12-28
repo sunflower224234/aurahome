@@ -90,11 +90,10 @@ class RobotService:
 
     @staticmethod
     def latest(repo: Repository, robot_id: str, *, active: bool = False) -> Row:
-        rows = [task for task in repo.list("robot_task", robot_id=robot_id)
-                if task["status"] in ACTIVE or (not active and task["track"] is not None)]
-        if not rows:
+        task = repo.latest_robot_task(robot_id, ACTIVE if active else None)
+        if task is None:
             raise DemoError(404, "NO_ROBOT_TASK", "机器人没有可用的执行轨迹。")
-        return max(rows, key=lambda task: (task["started_at"], task["task_id"]))
+        return task
 
     def trajectory(self, role: str, robot_id: str, task_id: str | None) -> Row:
         if role == "guest":

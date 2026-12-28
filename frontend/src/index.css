@@ -1828,6 +1828,8 @@ input[type="range"]:disabled { opacity: 0.45; }
 
 .scene-dock {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: stretch;
   gap: 3px;
   padding: 4px;
@@ -1849,7 +1851,7 @@ input[type="range"]:disabled { opacity: 0.45; }
   transition: background-color var(--p3-motion), color var(--p3-motion), transform 200ms var(--p3-snap);
 }
 
-.camera-presets { padding: 3px; }
+.camera-presets { padding: 3px; flex-wrap: wrap; justify-content: center; }
 .robot-follow[aria-pressed="true"] { background: var(--p3-accent-2) !important; color: #041126 !important; }
 
 /* Furnish Tray (3D & 2D Drag-and-Drop Bar) */
@@ -2624,18 +2626,22 @@ input[type="range"]:disabled { opacity: 0.45; }
   .home-workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .home-center { grid-column: 1 / -1; }
   .sandtable { height: auto; grid-template-rows: auto auto; }
-  .stage-layout { grid-template-rows: auto clamp(260px, 74vw, 490px); }
+  .stage-layout { grid-template-rows: auto clamp(260px, 62vw, 560px); }
   .home-catalog { grid-row: 2; }
   .home-inspector { grid-column: 2; grid-row: 2; }
   .home-catalog, .home-inspector { min-height: 420px; max-height: 560px; }
 }
 
-@media (max-width: 750px) {
+@media (max-width: 760px) {
   .home-header { grid-template-columns: minmax(0, 1fr) auto; padding: 8px 10px; gap: 8px; }
   .home-mode { grid-column: 1 / -1; grid-row: 2; justify-self: center; }
 }
 
 @media (max-width: 560px) {
+  .stage-toolbar, .stage-toolbar-side { justify-content: center; }
+  .stage-toolbar-side { margin-left: 0; }
+  .scene-dock button { padding-inline: 5px; gap: 3px; }
+  .camera-presets .canvas-tool, .edit-tools .canvas-tool { padding-inline: 6px; }
   .home-connection { display: none; }
   .home-workspace { grid-template-columns: minmax(0, 1fr); }
   .home-inspector { grid-column: 1; grid-row: 3; }
@@ -2667,6 +2673,16 @@ input[type="range"]:disabled { opacity: 0.45; }
   .auth-phase-tag, .auth-slash-rule { display: none; }
   .auth-wordmark h1 { display: flex; font-size: clamp(32px, 10vw, 48px); }
   .auth-wordmark-accent { padding-left: 2px; }
+}
+
+@media (max-width: 430px) {
+  .p3-brand-tag { font-size: 12px; padding-inline: 10px; }
+  .home-actions { gap: 4px; }
+  .header-pill:not(.header-icon) { padding-inline: 6px; }
+}
+
+@media (max-width: 360px) {
+  .home-actions [aria-haspopup="dialog"] svg, .scene-dock svg { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

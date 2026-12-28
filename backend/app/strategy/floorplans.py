@@ -5,13 +5,14 @@ from collections.abc import Iterator
 from itertools import combinations, count
 from uuid import uuid4
 
+from shapely import STRtree
 from shapely.affinity import rotate
 from shapely.geometry import GeometryCollection, LineString, MultiLineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from ..control.errors import DemoError
-from ..data.repository import Repository, Row, Store
+from ..data.repository import Repository, Row, Store, timestamp
 from .audit import record_log
 from .automation import AutomationService
 from .contracts import (
@@ -45,6 +46,10 @@ def check_revision(plan: Row, submitted: int, *, robot: bool = False) -> None:
         message = "户型图已更新，请重新规划后启动。" if robot else "户型图已更新，请重新加载后保存。"
         raise DemoError(409, "PLAN_REVISION_MISMATCH", message,
                         {"submittedRevision": submitted, "currentRevision": plan["plan_revision"]})
+
+
+def publish_plan(repo: Repository, plan_id: int, revision: int) -> None:
+    repo.emit("plan_changed", str(plan_id), {"floorPlanId": plan_id, "plan_revision": revision}, timestamp())
 
 
 def check_lock(repo: Repository, plan_id: int) -> None:
@@ -123,14 +128,22 @@ def clip_public_walls(data: Row, public_area: BaseGeometry) -> None:
 
 
 def snapshot(repo: Repository, plan: Row, *, public_only: bool = False) -> Row:
-    rooms = repo.list("room", floor_plan_id=plan["id"])
-    if public_only:
-        rooms = [room for room in rooms if room["is_public"]]
-    devices = {device["furniture_id"]: device["device_id"] for device in repo.list("device_instance")}
-    furniture = [
-        furniture_payload(item, devices.get(item["id"]))
-        for room in rooms for item in repo.list("furniture_instance", room_id=room["id"])
-    ]
+    return snapshots(repo, [plan], public_only=public_only)[0]
+
+
+def snapshots(repo: Repository, plans: list[Row], *, public_only: bool) -> list[Row]:
+    rooms = defaultdict(dict)
+    furniture = defaultdict(list)
+    for room, item, device_id in repo.layout_rows([plan["id"] for plan in plans], public_only):
+        plan_id = room["floor_plan_id"]
+        rooms[plan_id][room["id"]] = room
+        if item is not None:
+            furniture[plan_id].append(furniture_payload(item, device_id))
+    return [assemble_snapshot(plan, list(rooms[plan["id"]].values()), furniture[plan["id"]], public_only)
+            for plan in plans]
+
+
+def assemble_snapshot(plan: Row, rooms: list[Row], furniture: list[Row], public_only: bool) -> Row:
     geometry = plan["walls_and_openings_json"]
     data = {key: value for key, value in plan.items() if key not in {"walls_and_openings_json", "dock_pose_json"}}
     data.update(geometry, rooms=[room_payload(room) for room in rooms],
@@ -190,16 +203,32 @@ def validate_geometry(repo: Repository, data: Row) -> None:
     polygons = {room_id: validate_room(room, bounds) for room_id, room in rooms.items()}
     for (first_id, first), (second_id, second) in combinations(polygons.items(), 2):
         check_room_overlap(first_id, first, second_id, second)
-    types = {item["type_code"] for item in repo.list("device_type")}
-    for item in data["furniture"]:
-        if item["type_code"] not in types or item["roomId"] not in rooms:
-            invalid("家具引用的房间或类型无效。", furnitureId=item["id"])
-        if not bounds.buffer(1e-8).covers(footprint(item)):
-            invalid("旋转后的家具越出图幅。", furnitureId=item["id"])
-        if not polygons[item["roomId"]].covers(Point(xy(item))):
-            invalid("家具中心须位于所属房间。", furnitureId=item["id"])
     if data["dock"] is not None and not bounds.covers(Point(xy(data["dock"]))):
         invalid("充电桩越出图幅。")
+    types = {item["type_code"] for item in repo.list("device_type")}
+    validate_placement(data["furniture"], polygons, types, data["dock"])
+
+
+def validate_placement(items: list[Row], rooms: dict[int, Polygon], types: set[str], dock: Row | None) -> None:
+    if len(items) > 200:
+        invalid("每个户型最多放置 200 件物品。")
+    clearance = None
+    if dock is not None:
+        x, y = xy(dock)
+        clearance = box(x - 40, y - 40, x + 40, y + 40)
+    shapes = [footprint(item) for item in items]
+    index = STRtree(shapes)
+    for i, (item, shape) in enumerate(zip(items, shapes)):
+        if item["type_code"] not in types or item["roomId"] not in rooms:
+            invalid("家具引用的房间或类型无效。", furnitureId=item["id"])
+        if not rooms[item["roomId"]].buffer(1e-8).covers(shape):
+            invalid(f"「{item['name']}」超出房间边界。", furnitureId=item["id"])
+        if clearance is not None and item["type_code"] != "robot" and shape.intersection(clearance).area > 1e-8:
+            invalid(f"「{item['name']}」占用充电桩。", furnitureId=item["id"])
+        for j in index.query(shape):
+            if j < i and shape.intersection(shapes[j]).area > 1e-8:
+                invalid(f"「{item['name']}」与「{items[j]['name']}」位置重叠。",
+                        furnitureId=item["id"], otherId=items[j]["id"])
 
 
 def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) -> dict[int, int]:
@@ -253,6 +282,8 @@ def persist_geometry(repo: Repository, plan_id: int, current: Row, data: Row) ->
         if (repo.list("device_instance", room_id=key) or repo.list("scene_rule", room_id=key)
                 or any(sensor["room_id"] == key for sensor in sensors.values())):
             invalid("房间仍关联设备、传感器或规则。", roomId=key)
+        if existing_rooms[key]["is_public"]:
+            repo.invalidate_stream()
         repo.delete("room", id=key)
     return created_items
 
@@ -265,7 +296,7 @@ class FloorplanService:
 
     def list(self, role: str) -> list[Row]:
         with self.store.transaction() as repo:
-            plans = [snapshot(repo, plan, public_only=role == "guest") for plan in repo.list("floor_plan")]
+            plans = snapshots(repo, repo.list("floor_plan"), public_only=role == "guest")
             return [plan for plan in plans if role != "guest" or plan["rooms"]]
 
     def get(self, role: str, plan_id: int) -> Row:
@@ -302,6 +333,7 @@ class FloorplanService:
                             polygon_json=polygon, is_public=body.is_public)
             revision = body.plan_revision + 1
             repo.update("floor_plan", plan_id, plan_revision=revision)
+            publish_plan(repo, plan_id, revision)
             record_log(repo, category="floorplan", action="room_create", target=str(room["id"]),
                        detail=f"在户型 {plan_id} 中新建房间「{body.name}」。", actor=actor.identity, role=actor.role)
             return {**room_payload(room), "floorPlanId": plan_id, "plan_revision": revision,
@@ -315,6 +347,7 @@ class FloorplanService:
             validate_geometry(repo, data)
             plan = repo.add("floor_plan", plan_revision=1, **self.plan_fields(data))
             persist_geometry(repo, plan["id"], {"rooms": [], "furniture": []}, data)
+            publish_plan(repo, plan["id"], plan["plan_revision"])
             record_log(repo, category="floorplan", action="floorplan_create", target=str(plan["id"]),
                        detail=f"新建户型「{body.name}」。", actor=actor.identity, role=actor.role)
             return snapshot(repo, plan)
@@ -383,6 +416,7 @@ class FloorplanService:
     def finish_edit(self, repo: Repository, plan: Row, data: Row) -> Row:
         updated = repo.update("floor_plan", plan["id"], plan_revision=plan["plan_revision"] + 1,
                               **self.plan_fields(data))
+        publish_plan(repo, updated["id"], updated["plan_revision"])
         return snapshot(repo, updated)
 
     def list_furniture(
@@ -398,7 +432,7 @@ class FloorplanService:
                     invalid("房间不属于所选户型。", roomId=room_id)
             templates = {item["type_code"]: item["category"] for item in repo.list("device_type")}
             return [
-                item for plan in plans for item in snapshot(repo, plan, public_only=role == "guest")["furniture"]
+                item for plan in snapshots(repo, plans, public_only=role == "guest") for item in plan["furniture"]
                 if (room_id is None or item["roomId"] == room_id)
                 and (category is None or templates[item["type_code"]] == category)
                 and (keyword is None or keyword.casefold() in item["name"].casefold())
@@ -458,10 +492,13 @@ class FloorplanService:
             current_items = current["furniture"]
             incoming = [{**item.model_dump(), "id": -i, "deviceId": None}
                         for i, item in enumerate(body.furniture, 1)]
-            validate_geometry(repo, {**current, "furniture": incoming})
+            polygons = {room["id"]: room_polygon(room) for room in current["rooms"]}
+            types = {item["type_code"] for item in repo.list("device_type")}
             batch = list(current_items)
             added = replaced = skipped = conflicts = 0
             for item in incoming:
+                # Validate even skipped rows, but check collisions on the combined layout.
+                validate_placement([item], polygons, types, current["dock"])
                 matches = [i for i, old in enumerate(batch)
                            if (old["roomId"], old["type_code"], old["name"]) ==
                               (item["roomId"], item["type_code"], item["name"])]
@@ -483,23 +520,21 @@ class FloorplanService:
                     batch.append(item)
                     added += 1
             if body.mode == "preview":
-                return {"added": added, "skipped": skipped, "conflicts": conflicts, "replaced": 0}
-            if len(batch) > 200:
-                invalid("导入后物品数量超过 200 件。")
-            changed = [item for i, item in enumerate(batch) if i >= len(current_items) or current_items[i] != item]
-            shapes = [(item, footprint(item)) for item in batch]
-            for item in changed:
-                shape = footprint(item)
-                room = next(r for r in current["rooms"] if r["id"] == item["roomId"])
-                if not room_polygon(room).buffer(1e-8).covers(shape):
-                    invalid(f"「{item['name']}」超出房间边界。")
-                if current["dock"] and shape.intersects(Point(xy(current["dock"])).buffer(40)):
-                    invalid(f"「{item['name']}」占用充电桩。")
-                for other, other_shape in shapes:
-                    if other is not item and shape.intersection(other_shape).area > 1e-8:
-                        invalid(f"「{item['name']}」与「{other['name']}」位置重叠，未导入。")
+                summary = {"added": added, "skipped": skipped, "conflicts": conflicts, "replaced": 0}
+                if not conflicts:
+                    validate_placement(batch, polygons, types, current["dock"])
+                else:
+                    # A replacement can free space required by another incoming item.
+                    append = current_items + batch[len(current_items):]
+                    for mode, candidate in (("append", append), ("replace", batch)):
+                        try:
+                            validate_placement(candidate, polygons, types, current["dock"])
+                        except DemoError as error:
+                            summary[mode + "Error"] = error.body["message"]
+                return summary
+            validate_placement(batch, polygons, types, current["dock"])
             saved = current
-            if changed:
+            if added or replaced:
                 data = {**current, "furniture": batch}
                 ids = persist_geometry(repo, plan["id"], current, data)
                 for item_id in ids.values():

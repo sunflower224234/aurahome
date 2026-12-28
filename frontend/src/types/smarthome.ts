@@ -209,7 +209,7 @@ export interface StateSnapshot {
 }
 
 export interface WsEvent {
-  type: 'device_state' | 'command_result' | 'env_sample' | 'robot_pose'
+  type: 'device_state' | 'command_result' | 'env_sample' | 'robot_pose' | 'plan_changed'
   seq: number
   ts: string
   entityId: string

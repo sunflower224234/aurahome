@@ -9,7 +9,9 @@ from sqlalchemy import create_engine, delete, event, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from .models import Base, EnvSample, StateEvent, StreamHead, SystemLog
+from .models import (
+    Base, DeviceInstance, EnvLog, EnvSample, FurnitureInstance, RobotTask, Room, SceneRun, StateEvent, StreamHead, SystemLog,
+)
 
 Row = dict[str, Any]
 TABLES = {model.__tablename__: model for model in Base.__subclasses__()}
@@ -30,7 +32,13 @@ class Repository(Protocol):
     def delete(self, table: str, **where: Any) -> None: ...
     def emit(self, kind: str, entity_id: str, payload: Row, ts: str) -> None: ...
     def events_after(self, seq: int) -> list[Row]: ...
+    def layout_rows(self, plan_ids: list[int], public_only: bool) -> list[tuple[Row, Row | None, str | None]]: ...
+    def latest_robot_tracks(self) -> list[Row]: ...
+    def latest_robot_task(self, robot_id: str, statuses: tuple[str, ...] | None) -> Row | None: ...
+    def recent_runs(self, scene_ids: list[int] | None, limit: int | None) -> list[Row]: ...
+    def environment_logs(self, rule_ids: list[int] | None, limit: int, room_id: int | None = None) -> list[Row]: ...
     def latest_samples(self) -> list[Row]: ...
+    def prune_samples(self, before: str, limit: int) -> int: ...
     def system_logs(
         self, *, include_auth: bool, category: str | None = None, level: str | None = None,
         q: str | None = None, limit: int | None = None,
@@ -95,6 +103,59 @@ class SqlRepository:
     def events_after(self, seq: int) -> list[Row]:
         statement = select(StateEvent).where(StateEvent.seq > seq).order_by(StateEvent.seq).limit(256)
         return [self.fields(record) for record in self.session.scalars(statement)]
+
+    def layout_rows(self, plan_ids: list[int], public_only: bool) -> list[tuple[Row, Row | None, str | None]]:
+        query = (select(Room, FurnitureInstance, DeviceInstance.device_id)
+                 .outerjoin(FurnitureInstance, FurnitureInstance.room_id == Room.id)
+                 .outerjoin(DeviceInstance, DeviceInstance.furniture_id == FurnitureInstance.id)
+                 .where(Room.floor_plan_id.in_(plan_ids))
+                 .order_by(Room.id, FurnitureInstance.id))
+        if public_only:
+            query = query.where(Room.is_public.is_(True))
+        return [(self.fields(room), self.fields(item) if item is not None else None, device_id)
+                for room, item, device_id in self.session.execute(query)]
+
+    def prune_samples(self, before: str, limit: int) -> int:
+        # Keep the most recent reading even for a sensor that stopped reporting.
+        latest = select(func.max(EnvSample.id)).group_by(EnvSample.sensor_id)
+        expired = select(EnvSample.id).where(
+            EnvSample.sampled_at < before, EnvSample.id.not_in(latest)
+        ).order_by(EnvSample.id).limit(limit)
+        ids = list(self.session.scalars(expired))
+        if ids:
+            self.session.execute(delete(EnvSample).where(EnvSample.id.in_(ids)))
+        return len(ids)
+
+    def latest_robot_tracks(self) -> list[Row]:
+        # Rank lightweight IDs first. Avoid reading every historical grid and trace on reconnect.
+        position = func.row_number().over(
+            partition_by=RobotTask.robot_id, order_by=(RobotTask.started_at.desc(), RobotTask.task_id.desc()),
+        )
+        ranked = select(RobotTask.task_id, position.label("position")).where(RobotTask.track.is_not(None)).subquery()
+        query = (select(RobotTask.track).join(ranked, ranked.c.task_id == RobotTask.task_id)
+                 .where(ranked.c.position == 1).order_by(RobotTask.robot_id))
+        return list(self.session.scalars(query))
+
+    def latest_robot_task(self, robot_id: str, statuses: tuple[str, ...] | None) -> Row | None:
+        query = select(RobotTask).where(RobotTask.robot_id == robot_id, RobotTask.track.is_not(None))
+        if statuses is not None:
+            query = query.where(RobotTask.status.in_(statuses))
+        task = self.session.scalar(query.order_by(RobotTask.started_at.desc(), RobotTask.task_id.desc()).limit(1))
+        return self.fields(task) if task is not None else None
+
+    def recent_runs(self, scene_ids: list[int] | None, limit: int | None) -> list[Row]:
+        query = select(SceneRun).order_by(SceneRun.started_at.desc(), SceneRun.run_id.desc())
+        if scene_ids is not None:
+            query = query.where(SceneRun.scene_id.in_(scene_ids))
+        return [self.fields(row) for row in self.session.scalars(query.limit(limit))]
+
+    def environment_logs(self, rule_ids: list[int] | None, limit: int, room_id: int | None = None) -> list[Row]:
+        query = select(EnvLog)
+        if room_id is not None:
+            query = query.where(or_(EnvLog.room_id == room_id, EnvLog.room_id.is_(None)))
+        if rule_ids is not None:
+            query = query.where(EnvLog.rule_id.in_(rule_ids))
+        return [self.fields(row) for row in self.session.scalars(query.order_by(EnvLog.id.desc()).limit(limit))]
 
     def latest_samples(self) -> list[Row]:
         ids = select(func.max(EnvSample.id)).group_by(EnvSample.sensor_id)
